@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # --- security ---
     jwt_secret: str = "change-me-in-production-please-32b+"
     jwt_ttl_minutes: int = 60 * 24 * 7
+    allow_guests: bool = False  # one-click demo accounts (POST /v1/auth/guest); off = only registered users
 
     # --- storage ---
     database_url: str = "sqlite+aiosqlite:///./atlas.db"

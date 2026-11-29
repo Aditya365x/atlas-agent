@@ -89,6 +89,70 @@ async def test_users_are_isolated(client):
     assert (await client.get("/v1/conversations", headers=b)).json() == []
 
 
+async def test_complete_isolation_between_accounts(client):
+    """User B can see, change, stream, continue or search nothing that belongs to user A."""
+    a = await signup(client, "a@example.com")
+    b = await signup(client, "b@example.com")
+    run = (await client.post("/v1/runs", json={"message": "Please calculate 1234 * 5678"}, headers=a)).json()
+    await stream_events(client, a, run["run_id"])
+    secret = ("a-secret.md", b"Project Falcon launches on 3 March.", "text/markdown")
+    doc = (await client.post("/v1/files", files={"file": secret}, headers=a)).json()
+    cid, rid = run["conversation_id"], run["run_id"]
+
+    # nothing of A's shows up in B's lists or numbers
+    assert (await client.get("/v1/conversations", headers=b)).json() == []
+    assert (await client.get("/v1/files", headers=b)).json() == []
+    stats_b = (await client.get("/v1/stats", headers=b)).json()
+    assert stats_b["runs"] == 0 and stats_b["total_tokens"] == 0
+    assert (await client.get("/v1/me", headers=b)).json()["spend_24h_usd"] == 0
+
+    # B cannot read, change, cancel, stream or delete A's resources; 404 does not even confirm they exist
+    for method, path, kwargs in [
+        ("GET", f"/v1/conversations/{cid}", {}),
+        ("PATCH", f"/v1/conversations/{cid}", {"json": {"title": "taken over"}}),
+        ("DELETE", f"/v1/conversations/{cid}", {}),
+        ("GET", f"/v1/runs/{rid}", {}),
+        ("POST", f"/v1/runs/{rid}/cancel", {}),
+        ("GET", f"/v1/runs/{rid}/events", {}),
+        ("DELETE", f"/v1/files/{doc['id']}", {}),
+    ]:
+        r = await client.request(method, path, headers=b, **kwargs)
+        assert r.status_code == 404, (method, path, r.status_code)
+    token_b = b["Authorization"].split()[1]
+    assert (await client.get(f"/v1/runs/{rid}/events", params={"token": token_b})).status_code == 404
+
+    # B cannot append to A's conversation (which would load A's history into B's run)
+    r = await client.post("/v1/runs", json={"message": "what did we talk about?", "conversation_id": cid}, headers=b)
+    assert r.status_code == 404
+
+    # B's agent cannot retrieve A's document
+    run_b = (await client.post("/v1/runs", json={"message": "In my uploaded document, when does Project Falcon launch?"}, headers=b)).json()
+    results = [e for e in await stream_events(client, b, run_b["run_id"]) if e["type"] == "tool.result"]
+    assert results and all("Falcon launches" not in e["preview"] for e in results)
+
+    # A's data is untouched and still complete
+    conv = (await client.get(f"/v1/conversations/{cid}", headers=a)).json()
+    assert conv["title"] != "taken over" and [m["role"] for m in conv["messages"]] == ["user", "assistant"]
+    assert [d["filename"] for d in (await client.get("/v1/files", headers=a)).json()] == ["a-secret.md"]
+    assert len((await client.get("/v1/conversations", headers=a)).json()) == 1
+
+
+async def test_every_private_endpoint_requires_login(client):
+    from app.main import create_app
+
+    public = {"/v1/info", "/v1/auth/register", "/v1/auth/login", "/v1/auth/guest"}
+    checked = 0
+    for path, operations in create_app().openapi()["paths"].items():  # every documented endpoint
+        if not path.startswith("/v1/") or path in public:
+            continue
+        for method in operations:
+            url = path.replace("{cid}", "x").replace("{run_id}", "x").replace("{doc_id}", "x").replace("{name}", "sales.csv")
+            r = await client.request(method.upper(), url)
+            assert r.status_code == 401, (method, url, r.status_code)
+            checked += 1
+    assert checked >= 15
+
+
 async def test_rate_limit(client, monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
     get_settings.cache_clear()

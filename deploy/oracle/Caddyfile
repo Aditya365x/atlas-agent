@@ -1,0 +1,21 @@
+# One public origin: the API paths go to FastAPI, everything else to the Next.js UI.
+# Caddy obtains and renews the TLS certificate for $ATLAS_HOST automatically.
+{$ATLAS_HOST} {
+	@api path /v1/* /mcp /mcp/* /docs /docs/* /openapi.json /healthz /readyz
+	handle @api {
+		reverse_proxy api:8000 {
+			flush_interval -1 # stream SSE tokens immediately
+		}
+	}
+
+	# Prometheus metrics stay private (reachable inside the VM only)
+	handle /metrics {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	header -Server
+}

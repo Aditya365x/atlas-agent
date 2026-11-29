@@ -1,0 +1,57 @@
+# Production overlay for one Oracle Cloud VM (Always Free Ampere A1, arm64).
+# Used by deploy/oracle/setup.sh:
+#   docker compose -f docker-compose.yml -f deploy/oracle/docker-compose.oracle.yml up -d --build
+#
+# Adds Caddy in front (automatic HTTPS, one origin for the UI and the API), stops publishing the API and web
+# ports directly, sizes the stack for a 2-core / 12 GB VM and restarts everything after a reboot.
+# All values come from the .env file that setup.sh writes next to docker-compose.yml.
+
+x-oracle-env: &oracle-env
+  ENVIRONMENT: prod
+  CORS_ORIGINS: '["https://${ATLAS_HOST}"]'
+  DAILY_USER_COST_USD: ${DAILY_USER_COST_USD:-1.0}
+  GUEST_DAILY_COST_USD: ${GUEST_DAILY_COST_USD:-0.15}
+  GLOBAL_DAILY_COST_USD: ${GLOBAL_DAILY_COST_USD:-5}
+  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-12}
+
+services:
+  postgres:
+    restart: unless-stopped
+
+  redis:
+    restart: unless-stopped
+
+  sandbox:
+    restart: unless-stopped
+
+  api:
+    environment: *oracle-env
+    ports: !reset []          # only reachable through Caddy
+    restart: unless-stopped
+
+  worker:
+    environment: *oracle-env
+    deploy: { replicas: 1 }   # 2 OCPUs: one worker (20 concurrent runs) is plenty for a demo
+    restart: unless-stopped
+
+  web:
+    build:
+      args: { NEXT_PUBLIC_API_URL: "https://${ATLAS_HOST}" }   # same origin as the UI, routed by Caddy
+    ports: !reset []
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8-alpine
+    environment: { ATLAS_HOST: "${ATLAS_HOST}" }
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./deploy/oracle/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # TLS certificates survive restarts and redeploys
+      - caddy_config:/config
+    depends_on: [api, web]
+    networks: [egress]
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

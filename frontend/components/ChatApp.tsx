@@ -357,7 +357,6 @@ export default function ChatApp({ onLogout }: { onLogout: () => void }) {
   const isEmpty = !messages.length && !live;
   const filtered = query ? convs.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())) : convs;
   const spendPct = me ? Math.min(100, (me.spend_24h_usd / Math.max(me.daily_limit_usd, 0.0001)) * 100) : 0;
-  const isGuest = me?.email.endsWith("@guest.atlas");
   const mcpUrl = `${API_URL}${info?.mcp_server ?? "/mcp"}`;
 
   const composer = (
@@ -434,8 +433,8 @@ export default function ChatApp({ onLogout }: { onLogout: () => void }) {
             </div>
           )}
           <div className="account">
-            <div className="avatar">{isGuest ? "G" : (auth.email ?? "?")[0].toUpperCase()}</div>
-            <div className="account-name">{isGuest ? "Guest session" : auth.email}</div>
+            <div className="avatar">{(me?.email ?? auth.email ?? "?")[0].toUpperCase()}</div>
+            <div className="account-name">{me?.email ?? auth.email}</div>
             <button className="btn btn-ghost icon-btn" aria-label="Sign out" title="Sign out" onClick={() => { auth.clear(); onLogout(); }}>{Icon.out}</button>
           </div>
         </div>
