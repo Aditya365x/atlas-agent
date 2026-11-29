@@ -1,36 +1,48 @@
 #!/usr/bin/env bash
-# One-command deploy of Atlas to Oracle Cloud's Always Free tier (one Ampere A1 arm64 VM, $0/month).
+# One-command deploy of Atlas to Oracle Cloud's Always Free tier ($0/month). Two profiles:
 #
-#   ./deploy/oracle.sh                                         # create everything (first run) or ship new code
-#   MODEL_MAIN=openrouter/openai/gpt-5-mini ./deploy/oracle.sh # switch model (validated first)
-#   ./deploy/oracle.sh --ssh                                   # open a shell on the VM
-#   ./deploy/oracle.sh --destroy                               # delete the VM and network
+#   full  (default)  one Ampere A1 arm64 VM (2 OCPU / 12 GB) runs everything: Postgres + pgvector, Redis, API,
+#                    arq worker, code sandbox and the Next.js UI, behind Caddy on https://<ip>.sslip.io.
+#   micro            one AMD micro VM (1 GB, the free shape that is rarely out of capacity) runs only the API +
+#                    code sandbox behind Caddy. The database is Neon (NEON_DATABASE_URL) and the UI is on Vercel
+#                    (WEB_ORIGIN). Images are built on this machine and uploaded; the tiny VM never builds.
 #
-# Needs: the OCI CLI configured (~/.oci/config), ssh, tar, curl, python. Works from Git Bash on Windows.
-# Topology: one VM running docker compose (Postgres + pgvector, Redis, API, arq worker, network-isolated
-# code sandbox, Next.js) behind Caddy, which serves both the UI and the API on https://<ip>.sslip.io.
-# The OpenRouter key is read from OPENROUTER_API_KEY, else the local .env, else a hidden prompt; it is sent
-# over SSH stdin, never as a command argument. Generated secrets stay on the VM in /opt/atlas/.env.
+#   ./deploy/oracle.sh                                    # full: create everything or ship new code
+#   PROFILE=micro ./deploy/oracle.sh --vm-only            # micro: create the network + VM only
+#   PROFILE=micro ./deploy/oracle.sh                      # micro: build, upload and start (needs NEON_DATABASE_URL)
+#   MODEL_MAIN=openrouter/openai/gpt-5-mini ./deploy/oracle.sh   # switch model (validated first)
+#   ./deploy/oracle.sh --ssh | --destroy                  # shell on the VM / delete this profile's VM
+#
+# Needs: the OCI CLI configured (~/.oci/config), ssh, tar, curl, python (+ docker for micro). Works from Git Bash.
+# Secrets (OpenRouter key, database URL) come from the environment or the local .env and are sent over SSH
+# stdin, never as command arguments. Generated secrets stay on the VM in /opt/atlas/.env.
 main() {
 set -euo pipefail
 export SUPPRESS_LABEL_WARNING=True PYTHONIOENCODING=utf-8
 cd "$(dirname "$0")/.."
 
+PROFILE=${PROFILE:-full}
+case "$PROFILE" in
+  full)  NAME=${NAME:-atlas};     SHAPE=VM.Standard.A1.Flex;   STATE=deploy/.oracle-state ;;
+  micro) NAME=${NAME:-atlas-api}; SHAPE=VM.Standard.E2.1.Micro; STATE=deploy/.oracle-micro-state ;;
+  *) echo "ERROR: PROFILE must be full or micro"; exit 1 ;;
+esac
 OCI=${OCI:-oci}
-STATE=deploy/.oracle-state  # resource ids, git-ignored
-[ -f "$STATE" ] && . "$STATE"
+[ -f "$STATE" ] && . "$STATE"  # resource ids, git-ignored
 TENANCY=$(sed -n 's/^tenancy *= *//p' "$HOME/.oci/config" | head -1 | tr -d '\r')
 COMPARTMENT=${COMPARTMENT:-$TENANCY}
-NAME=${NAME:-atlas}
+NET=${NET:-atlas}  # VCN / gateway / subnet names, shared by both profiles
 OCPUS=${OCPUS:-2}
 MEMORY_GB=${MEMORY_GB:-12}
 BOOT_GB=${BOOT_GB:-50}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/atlas_oci}
-CAPACITY_RETRIES=${CAPACITY_RETRIES:-20}  # free A1 capacity is often exhausted; retry every minute
+CAPACITY_RETRIES=${CAPACITY_RETRIES:-20}  # free capacity is often exhausted; retry every 90 s
 SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+MICRO_COMPOSE=deploy/oracle/docker-compose.micro.yml
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 q() { "$OCI" "$@" --raw-output 2>/dev/null | tr -d '\r'; }
+dotenv() { [ -f .env ] && sed -n "s/^ *$1 *= *//p" .env | tail -1 | tr -d '\r"'"'" || true; }
 save() {
   cat > "$STATE" <<EOF
 VCN_ID=${VCN_ID:-}
@@ -45,24 +57,17 @@ EOF
 case "${1:-}" in
   --ssh)
     exec ssh "${SSH_OPTS[@]}" "ubuntu@${PUBLIC_IP:?run ./deploy/oracle.sh first}" ;;
-  --destroy)
-    step "Deleting $NAME VM and its network"
+  --destroy)  # deletes this profile's VM; the shared network is kept (delete it in the console if unused)
+    step "Deleting VM $NAME"
     [ -n "${INSTANCE_ID:-}" ] && "$OCI" compute instance terminate --instance-id "$INSTANCE_ID" --preserve-boot-volume false --force --wait-for-state TERMINATED >/dev/null
-    [ -n "${SUBNET_ID:-}" ] && "$OCI" network subnet delete --subnet-id "$SUBNET_ID" --force --wait-for-state TERMINATED >/dev/null
-    if [ -n "${VCN_ID:-}" ]; then
-      RT=$(q network vcn get --vcn-id "$VCN_ID" --query 'data."default-route-table-id"')
-      "$OCI" network route-table update --rt-id "$RT" --route-rules '[]' --force >/dev/null
-      [ -n "${IGW_ID:-}" ] && "$OCI" network internet-gateway delete --ig-id "$IGW_ID" --force --wait-for-state TERMINATED >/dev/null
-      "$OCI" network vcn delete --vcn-id "$VCN_ID" --force --wait-for-state TERMINATED >/dev/null
-    fi
     rm -f "$STATE"
     echo "Deleted."
     exit 0 ;;
 esac
+VM_ONLY=false; [ "${1:-}" = "--vm-only" ] && VM_ONLY=true
 
-step "Model and key"
-KEY=${OPENROUTER_API_KEY:-}
-[ -z "$KEY" ] && [ -f .env ] && KEY=$(sed -n 's/^ *OPENROUTER_API_KEY *= *//p' .env | tail -1)
+step "Model, key and settings"
+KEY=${OPENROUTER_API_KEY:-$(dotenv OPENROUTER_API_KEY)}
 if [ -z "$KEY" ] && [ -z "${INSTANCE_ID:-}" ] && [ -t 0 ]; then
   read -r -s -p "OpenRouter API key (input hidden; blank = offline demo model): " KEY; echo
 fi
@@ -89,16 +94,34 @@ if 'tools' not in (models[want].get('supported_parameters') or []):
 print(f'Model OK: {want}')
 " "$m"
 done
+GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-$(dotenv GOOGLE_CLIENT_ID)}
+PASSWORD_LOGIN=${PASSWORD_LOGIN:-$(dotenv PASSWORD_LOGIN)}
+case "$PASSWORD_LOGIN" in ""|true|false) ;; *) echo "ERROR: PASSWORD_LOGIN must be true or false"; exit 1 ;; esac
+case "$GOOGLE_CLIENT_ID" in *[!A-Za-z0-9.-]*) echo "ERROR: GOOGLE_CLIENT_ID looks malformed"; exit 1 ;; esac
+DB_URL="" WEB_ORIGIN=${WEB_ORIGIN:-$(dotenv WEB_ORIGIN)}
+if [ "$PROFILE" = micro ] && [ "$VM_ONLY" = false ]; then
+  DB_URL=${NEON_DATABASE_URL:-$(dotenv NEON_DATABASE_URL)}
+  case "$DB_URL" in
+    postgres://*|postgresql://*) echo "Database: ${DB_URL%%:*}://…@${DB_URL#*@}" | sed 's/?.*//' ;;
+    *) echo "ERROR: set NEON_DATABASE_URL in .env (Neon > Connect > direct connection string, postgresql://...)"; exit 1 ;;
+  esac
+  case "$WEB_ORIGIN" in
+    "") echo "Note: WEB_ORIGIN (the Vercel URL, e.g. https://atlas-agent.vercel.app) is not set yet; browsers will be refused by CORS until it is." ;;
+    https://*) case "${WEB_ORIGIN#https://}" in *[!A-Za-z0-9.:-]*) echo "ERROR: WEB_ORIGIN must be just an origin like https://name.vercel.app"; exit 1 ;; esac ;;
+    *) echo "ERROR: WEB_ORIGIN must start with https://"; exit 1 ;;
+  esac
+  command -v docker >/dev/null && docker info >/dev/null 2>&1 || { echo "ERROR: micro images are built locally: start Docker first"; exit 1; }
+fi
 
 if [ -z "${INSTANCE_ID:-}" ] || [ "$(q compute instance get --instance-id "$INSTANCE_ID" --query 'data."lifecycle-state"')" != "RUNNING" ]; then
-  step "Network (separate VCN, nothing else in the tenancy is touched)"
-  VCN_ID=$(q network vcn list -c "$COMPARTMENT" --display-name "$NAME-vcn" --lifecycle-state AVAILABLE --query 'data[0].id')
+  step "Network (own VCN $NET-vcn, nothing else in the tenancy is touched)"
+  VCN_ID=$(q network vcn list -c "$COMPARTMENT" --display-name "$NET-vcn" --lifecycle-state AVAILABLE --query 'data[0].id')
   if [ -z "$VCN_ID" ] || [ "$VCN_ID" = "null" ]; then
-    VCN_ID=$(q network vcn create -c "$COMPARTMENT" --cidr-block 10.42.0.0/16 --display-name "$NAME-vcn" --dns-label "$NAME" --wait-for-state AVAILABLE --query data.id)
+    VCN_ID=$(q network vcn create -c "$COMPARTMENT" --cidr-block 10.42.0.0/16 --display-name "$NET-vcn" --dns-label "$NET" --wait-for-state AVAILABLE --query data.id)
   fi
   IGW_ID=$(q network internet-gateway list -c "$COMPARTMENT" --vcn-id "$VCN_ID" --query 'data[0].id')
   if [ -z "$IGW_ID" ] || [ "$IGW_ID" = "null" ]; then
-    IGW_ID=$(q network internet-gateway create -c "$COMPARTMENT" --vcn-id "$VCN_ID" --is-enabled true --display-name "$NAME-igw" --wait-for-state AVAILABLE --query data.id)
+    IGW_ID=$(q network internet-gateway create -c "$COMPARTMENT" --vcn-id "$VCN_ID" --is-enabled true --display-name "$NET-igw" --wait-for-state AVAILABLE --query data.id)
   fi
   RT=$(q network vcn get --vcn-id "$VCN_ID" --query 'data."default-route-table-id"')
   "$OCI" network route-table update --rt-id "$RT" --force \
@@ -108,36 +131,45 @@ if [ -z "${INSTANCE_ID:-}" ] || [ "$(q compute instance get --instance-id "$INST
   "$OCI" network security-list update --security-list-id "$SL" --force \
     --ingress-security-rules "[$(tcp 22),$(tcp 80),$(tcp 443),{\"source\":\"0.0.0.0/0\",\"protocol\":\"17\",\"udpOptions\":{\"destinationPortRange\":{\"min\":443,\"max\":443}}},{\"source\":\"0.0.0.0/0\",\"protocol\":\"1\",\"icmpOptions\":{\"type\":3,\"code\":4}}]" \
     --egress-security-rules '[{"destination":"0.0.0.0/0","protocol":"all"}]' >/dev/null
-  SUBNET_ID=$(q network subnet list -c "$COMPARTMENT" --vcn-id "$VCN_ID" --display-name "$NAME-public" --query 'data[0].id')
+  SUBNET_ID=$(q network subnet list -c "$COMPARTMENT" --vcn-id "$VCN_ID" --display-name "$NET-public" --query 'data[0].id')
   if [ -z "$SUBNET_ID" ] || [ "$SUBNET_ID" = "null" ]; then
-    SUBNET_ID=$(q network subnet create -c "$COMPARTMENT" --vcn-id "$VCN_ID" --cidr-block 10.42.0.0/24 --display-name "$NAME-public" --dns-label pub --wait-for-state AVAILABLE --query data.id)
+    SUBNET_ID=$(q network subnet create -c "$COMPARTMENT" --vcn-id "$VCN_ID" --cidr-block 10.42.0.0/24 --display-name "$NET-public" --dns-label pub --wait-for-state AVAILABLE --query data.id)
   fi
   save
 
-  step "VM ($OCPUS OCPU / $MEMORY_GB GB Ampere A1, Ubuntu 24.04 arm64, Always Free)"
-  [ -f "$SSH_KEY" ] || ssh-keygen -q -t ed25519 -N "" -C "$NAME-oci" -f "$SSH_KEY"
+  [ -f "$SSH_KEY" ] || ssh-keygen -q -t ed25519 -N "" -C "atlas-oci" -f "$SSH_KEY"
   AD=$(q iam availability-domain list -c "$COMPARTMENT" --query 'data[0].name')
-  IMAGE=$(q compute image list -c "$COMPARTMENT" --operating-system "Canonical Ubuntu" --operating-system-version 24.04 \
-    --shape VM.Standard.A1.Flex --sort-by TIMECREATED --sort-order DESC --limit 1 --query 'data[0].id')
+  if [ "$PROFILE" = micro ]; then
+    step "VM $NAME (AMD micro: 1/8 OCPU burstable, 1 GB, Ubuntu 24.04 x86_64, Always Free)"
+    IMAGE=$(q compute image list -c "$COMPARTMENT" --operating-system "Canonical Ubuntu" --operating-system-version 24.04 \
+      --shape "$SHAPE" --sort-by TIMECREATED --sort-order DESC --all --query "data[?!contains(\"display-name\",'aarch64')] | [0].id")
+    SHAPE_ARGS=(--shape "$SHAPE")
+  else
+    step "VM $NAME ($OCPUS OCPU / $MEMORY_GB GB Ampere A1, Ubuntu 24.04 arm64, Always Free)"
+    IMAGE=$(q compute image list -c "$COMPARTMENT" --operating-system "Canonical Ubuntu" --operating-system-version 24.04 \
+      --shape "$SHAPE" --sort-by TIMECREATED --sort-order DESC --limit 1 --query 'data[0].id')
+    SHAPE_ARGS=(--shape "$SHAPE" --shape-config "{\"ocpus\":$OCPUS,\"memoryInGBs\":$MEMORY_GB}")
+  fi
   INSTANCE_ID=$(q compute instance list -c "$COMPARTMENT" --display-name "$NAME" --query "data[?\"lifecycle-state\"!='TERMINATED' && \"lifecycle-state\"!='TERMINATING'] | [0].id")
   if [ -z "$INSTANCE_ID" ] || [ "$INSTANCE_ID" = "null" ]; then
+    INSTANCE_ID=""
     for attempt in $(seq 1 "$CAPACITY_RETRIES"); do
       if out=$("$OCI" compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" --display-name "$NAME" \
-          --shape VM.Standard.A1.Flex --shape-config "{\"ocpus\":$OCPUS,\"memoryInGBs\":$MEMORY_GB}" \
-          --image-id "$IMAGE" --boot-volume-size-in-gbs "$BOOT_GB" --subnet-id "$SUBNET_ID" --assign-public-ip true \
-          --ssh-authorized-keys-file "$SSH_KEY.pub" --wait-for-state RUNNING --query data.id --raw-output 2>&1); then
+          "${SHAPE_ARGS[@]}" --image-id "$IMAGE" --boot-volume-size-in-gbs "$BOOT_GB" --subnet-id "$SUBNET_ID" \
+          --assign-public-ip true --ssh-authorized-keys-file "$SSH_KEY.pub" --wait-for-state RUNNING \
+          --query data.id --raw-output 2>&1); then
         INSTANCE_ID=$(printf '%s' "$out" | grep -o 'ocid1\.instance[^" ]*' | tail -1)
         break
       fi
       if printf '%s' "$out" | grep -qiE "capacity|TooManyRequests|\"status\": 429"; then
-        # A1 capacity shortages show up as "Out of host capacity" or as 429 throttling of launch_instance
-        echo "  attempt $attempt/$CAPACITY_RETRIES: no free A1 capacity right now ($(printf '%s' "$out" | grep -oE 'Out of host capacity|TooManyRequests' | head -1)), retrying in 90s"
+        # capacity shortages show up as "Out of host capacity" or as 429 throttling of launch_instance
+        echo "  attempt $attempt/$CAPACITY_RETRIES: no free capacity right now ($(printf '%s' "$out" | grep -oE 'Out of host capacity|TooManyRequests' | head -1)), retrying in 90s"
         sleep 90
       else
         echo "$out" | tail -20; exit 1
       fi
     done
-    [ -n "${INSTANCE_ID:-}" ] || { echo "ERROR: no A1 capacity after $CAPACITY_RETRIES tries. Run again later (state is kept)."; exit 1; }
+    [ -n "$INSTANCE_ID" ] || { echo "ERROR: no capacity after $CAPACITY_RETRIES tries. Run again later (state is kept)."; exit 1; }
   fi
   PUBLIC_IP=$(q compute instance list-vnics --instance-id "$INSTANCE_ID" --query 'data[0]."public-ip"')
   ATLAS_HOST=${ATLAS_HOST:-$(printf '%s' "$PUBLIC_IP" | tr . -).sslip.io}
@@ -147,31 +179,47 @@ echo "VM: $PUBLIC_IP  host: $ATLAS_HOST"
 
 step "Waiting for SSH"
 for _ in $(seq 1 40); do ssh "${SSH_OPTS[@]}" -o BatchMode=yes "ubuntu@$PUBLIC_IP" true 2>/dev/null && break; sleep 6; done
+if [ "$VM_ONLY" = true ]; then
+  printf '\nVM ready: %s (%s). Run again without --vm-only to install Atlas.\n' "$PUBLIC_IP" "$ATLAS_HOST"
+  exit 0
+fi
 
 step "Ship code"
 TMP=$(mktemp -d)
 git ls-files -co --exclude-standard -z | tar --null -T - -czf "$TMP/atlas.tgz"
 scp "${SSH_OPTS[@]}" -q "$TMP/atlas.tgz" "ubuntu@$PUBLIC_IP:/tmp/atlas.tgz"
-rm -rf "$TMP"
 ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'set -e
   sudo rm -rf /opt/atlas.new && sudo mkdir -p /opt/atlas.new && sudo tar -xzf /tmp/atlas.tgz -C /opt/atlas.new && rm -f /tmp/atlas.tgz
   sudo find /opt/atlas.new -name "*.sh" -exec sed -i "s/\r$//" {} +
   [ -f /opt/atlas/.env ] && sudo cp -p /opt/atlas/.env /opt/atlas.new/.env || true
   sudo rm -rf /opt/atlas && sudo mv /opt/atlas.new /opt/atlas'
-if [ -n "$KEY" ]; then
-  printf 'OPENROUTER_API_KEY=%s\n' "$KEY" | ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" \
-    'sudo install -m 600 /dev/stdin /opt/atlas/deploy/oracle/.secrets'
+{
+  [ -n "$KEY" ] && printf 'OPENROUTER_API_KEY=%s\n' "$KEY"
+  [ -n "$DB_URL" ] && printf 'DATABASE_URL=%s\n' "$DB_URL"
+  true
+} | ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'sudo install -m 600 /dev/stdin /opt/atlas/deploy/oracle/.secrets'
+
+if [ "$PROFILE" = micro ]; then
+  step "Build images here (x86_64) and upload them (the 1 GB VM never builds)"
+  docker compose -f "$MICRO_COMPOSE" build 2>&1 | grep -vE "variable is not set|^#" | tail -5 || true
+  docker save atlas-micro-api:latest atlas-micro-sandbox:latest | gzip -1 > "$TMP/images.tgz"
+  echo "  uploading $(du -h "$TMP/images.tgz" | cut -f1) of images"
+  ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'command -v docker >/dev/null || curl -fsSL https://get.docker.com | sudo sh >/dev/null'
+  scp "${SSH_OPTS[@]}" -q "$TMP/images.tgz" "ubuntu@$PUBLIC_IP:/tmp/images.tgz"
+  ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'gunzip -c /tmp/images.tgz | sudo docker load && rm -f /tmp/images.tgz'
 fi
+rm -rf "$TMP"
 
 step "Install and start on the VM"
-GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-$( [ -f .env ] && sed -n 's/^ *GOOGLE_CLIENT_ID *= *//p' .env | tail -1 | tr -d '\r"'"'" )}
-PASSWORD_LOGIN=${PASSWORD_LOGIN:-$( [ -f .env ] && sed -n 's/^ *PASSWORD_LOGIN *= *//p' .env | tail -1 | tr -d '\r"'"'" )}
-case "$PASSWORD_LOGIN" in ""|true|false) ;; *) echo "ERROR: PASSWORD_LOGIN must be true or false"; exit 1 ;; esac
-case "$GOOGLE_CLIENT_ID" in *[!A-Za-z0-9.-]*) echo "ERROR: GOOGLE_CLIENT_ID looks malformed"; exit 1 ;; esac
-[ -n "$GOOGLE_CLIENT_ID" ] && echo "Google sign-in: add https://$ATLAS_HOST to the client's Authorized JavaScript origins"
+CORS=""; [ -n "$WEB_ORIGIN" ] && CORS="[\"$WEB_ORIGIN\"]"
+[ -n "$GOOGLE_CLIENT_ID" ] && echo "Google sign-in: add ${WEB_ORIGIN:-https://$ATLAS_HOST} to the client's Authorized JavaScript origins"
 ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" \
-  "sudo ATLAS_HOST='$ATLAS_HOST' MODEL_MAIN='${MODEL_MAIN:-}' MODEL_PLANNER='${MODEL_PLANNER:-}' GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID' PASSWORD_LOGIN='$PASSWORD_LOGIN' bash /opt/atlas/deploy/oracle/setup.sh"
+  "sudo PROFILE='$PROFILE' ATLAS_HOST='$ATLAS_HOST' MODEL_MAIN='${MODEL_MAIN:-}' MODEL_PLANNER='${MODEL_PLANNER:-}' GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID' PASSWORD_LOGIN='$PASSWORD_LOGIN' CORS_ORIGINS='$CORS' bash /opt/atlas/deploy/oracle/setup.sh"
 
-printf '\nAtlas is live\n  App: https://%s\n  API: https://%s/docs\n  MCP: https://%s/mcp\n  SSH: ./deploy/oracle.sh --ssh\n' "$ATLAS_HOST" "$ATLAS_HOST" "$ATLAS_HOST"
+if [ "$PROFILE" = micro ]; then
+  printf '\nAtlas API is live\n  API: https://%s/docs\n  MCP: https://%s/mcp\n  UI:  set NEXT_PUBLIC_API_URL=https://%s on Vercel (root directory: frontend)\n' "$ATLAS_HOST" "$ATLAS_HOST" "$ATLAS_HOST"
+else
+  printf '\nAtlas is live\n  App: https://%s\n  API: https://%s/docs\n  MCP: https://%s/mcp\n  SSH: ./deploy/oracle.sh --ssh\n' "$ATLAS_HOST" "$ATLAS_HOST" "$ATLAS_HOST"
+fi
 }
 main "$@"

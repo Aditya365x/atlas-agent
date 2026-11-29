@@ -84,11 +84,16 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _async_driver(cls, v: str) -> str:
-        """Accept the plain URLs PaaS providers hand out (postgres://..., ?sslmode=require)."""
+        """Accept the plain URLs PaaS providers hand out (postgres://..., ?sslmode=require&channel_binding=require)."""
         for prefix in ("postgres://", "postgresql://"):
             if v.startswith(prefix):
                 v = "postgresql+asyncpg://" + v[len(prefix) :]
-        return v.replace("sslmode=", "ssl=")
+        v = v.replace("sslmode=", "ssl=")
+        if "?" in v:  # asyncpg rejects libpq-only options such as Neon's channel_binding
+            base, query = v.split("?", 1)
+            kept = [p for p in query.split("&") if p and not p.startswith("channel_binding=")]
+            v = base + ("?" + "&".join(kept) if kept else "")
+        return v
 
     @property
     def planner_model(self) -> str:
