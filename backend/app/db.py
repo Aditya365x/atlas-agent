@@ -53,6 +53,8 @@ async def init_db() -> None:
     async with engine.begin() as conn:  # additive columns for databases created by an older version
         await conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS size_bytes integer DEFAULT 0"))
         await conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS raw bytea"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub varchar(64)"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
         await conn.execute(text("ALTER TABLE runs ADD COLUMN IF NOT EXISTS effort varchar(10) DEFAULT 'balanced'"))
         # full-text index for the lexical half of hybrid retrieval
         await conn.execute(text("CREATE INDEX IF NOT EXISTS chunks_fts ON chunks USING gin (to_tsvector('english', text))"))

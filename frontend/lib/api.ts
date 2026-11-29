@@ -41,6 +41,8 @@ export type Info = {
   mcp_server: string | null;
   mcp_clients: string[];
   sandbox: string;
+  guests?: boolean;
+  google_client_id?: string | null;
 };
 export type Sample = { name: string; size_bytes: number };
 export type Me = { id: string; email: string; spend_24h_usd: number; daily_limit_usd: number };

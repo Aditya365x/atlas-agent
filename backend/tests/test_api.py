@@ -140,7 +140,7 @@ async def test_complete_isolation_between_accounts(client):
 async def test_every_private_endpoint_requires_login(client):
     from app.main import create_app
 
-    public = {"/v1/info", "/v1/auth/register", "/v1/auth/login", "/v1/auth/guest"}
+    public = {"/v1/info", "/v1/auth/register", "/v1/auth/login", "/v1/auth/guest", "/v1/auth/google"}
     checked = 0
     for path, operations in create_app().openapi()["paths"].items():  # every documented endpoint
         if not path.startswith("/v1/") or path in public:

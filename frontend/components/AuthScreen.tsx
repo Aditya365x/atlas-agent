@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { api, ApiError, auth } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, auth, type Info } from "@/lib/api";
 import BlurText from "./bits/BlurText";
 import ShinyText from "./bits/ShinyText";
 import Threads from "./bits/Threads";
@@ -9,26 +9,81 @@ import Logo from "./Logo";
 
 type Token = { access_token: string; email: string };
 
+// Minimal typing for Google Identity Services (https://accounts.google.com/gsi/client)
+type GoogleIdentity = {
+  initialize(options: { client_id: string; callback: (r: { credential: string }) => void; cancel_on_tap_outside?: boolean }): void;
+  renderButton(el: HTMLElement, options: Record<string, string | number>): void;
+};
+declare global {
+  interface Window {
+    google?: { accounts: { id: GoogleIdentity } };
+  }
+}
+
+function loadGoogleIdentity(): Promise<GoogleIdentity> {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+  return new Promise((resolve, reject) => {
+    let script = document.getElementById("gsi-client") as HTMLScriptElement | null;
+    if (!script) {
+      script = document.createElement("script");
+      script.id = "gsi-client";
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      document.head.appendChild(script);
+    }
+    script.addEventListener("load", () => (window.google ? resolve(window.google.accounts.id) : reject(new Error("Google sign-in failed to load"))));
+    script.addEventListener("error", () => reject(new Error("Could not load Google sign-in. Check your connection or ad blocker.")));
+  });
+}
+
 export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const googleRef = useRef<HTMLDivElement>(null);
 
-  async function submit() {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api<Token>(`/v1/auth/${mode}`, { method: "POST", body: JSON.stringify({ email, password }) });
-      auth.save(res.access_token, res.email);
-      onAuthed();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const go = useCallback(
+    async (path: string, body: object) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await api<Token>(path, { method: "POST", body: JSON.stringify(body) });
+        auth.save(res.access_token, res.email);
+        onAuthed();
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onAuthed],
+  );
+
+  // The server decides whether Google sign-in is available (GOOGLE_CLIENT_ID), so no frontend rebuild is needed.
+  useEffect(() => {
+    api<Info>("/v1/info")
+      .then((info) => setGoogleClientId(info.google_client_id ?? null))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!googleClientId) return;
+    let cancelled = false;
+    loadGoogleIdentity()
+      .then((gsi) => {
+        const el = googleRef.current;
+        if (cancelled || !el) return;
+        gsi.initialize({ client_id: googleClientId, callback: ({ credential }) => go("/v1/auth/google", { credential }), cancel_on_tap_outside: true });
+        gsi.renderButton(el, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", logo_alignment: "center", width: Math.min(400, el.offsetWidth || 340) });
+      })
+      .catch((e: Error) => !cancelled && setError(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [googleClientId, go]);
 
   function switchMode(next: "login" | "register") {
     setMode(next);
@@ -50,11 +105,18 @@ export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <ShinyText text="The agent that does the work, and shows its route." color="#8a8a8a" shineColor="#ffffff" speed={3} />
         </div>
 
+        {googleClientId && (
+          <>
+            <div ref={googleRef} className="google-btn" aria-label="Continue with Google" />
+            <div className="divider">or</div>
+          </>
+        )}
+
         <form
           className="auth-form"
           onSubmit={(e) => {
             e.preventDefault();
-            submit();
+            go(`/v1/auth/${mode}`, { email, password });
           }}
         >
           <label className="sr-only" htmlFor="email">Email</label>

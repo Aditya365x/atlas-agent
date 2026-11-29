@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from app.schemas import (
     ConversationUpdate,
     Credentials,
     DocumentOut,
+    GoogleCredential,
     MeOut,
     RunCreate,
     RunCreated,
@@ -32,7 +34,7 @@ from app.schemas import (
     StatsOut,
     TokenOut,
 )
-from app.security import create_token, current_user, decode_token, hash_password, verify_password
+from app.security import NO_PASSWORD, create_token, current_user, decode_token, hash_password, verify_google_id_token, verify_password
 
 router = APIRouter(prefix="/v1")
 
@@ -58,6 +60,7 @@ async def info():
         "sandbox": s.sandbox_backend,
         "efforts": ["fast", "balanced", "deep"],
         "guests": s.allow_guests,
+        "google_client_id": s.google_client_id,  # public OAuth client id; the UI shows "Continue with Google" when set
     }
 
 
@@ -101,8 +104,41 @@ async def login(body: Credentials, request: Request, session: AsyncSession = Dep
     if not ok:
         raise HTTPException(429, "Too many login attempts", headers={"Retry-After": str(retry)})
     user = (await session.execute(select(User).where(User.email == body.email.lower()))).scalar_one_or_none()
+    if user and user.password_hash == NO_PASSWORD:
+        raise HTTPException(401, "This account signs in with Google. Use Continue with Google.")
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(401, "Invalid email or password")
+    return TokenOut(access_token=create_token(user.id), user_id=user.id, email=user.email)
+
+
+@router.post("/auth/google", response_model=TokenOut, tags=["auth"])
+async def google_login(body: GoogleCredential, request: Request, session: AsyncSession = Depends(get_session)):
+    """Sign in with Google: verify the ID token from Google Identity Services, then find or create the account."""
+    client_id = get_settings().google_client_id
+    if not client_id:
+        raise HTTPException(404, "Google sign-in is not configured on this server")
+    ip = request.client.host if request.client else "unknown"
+    ok, retry = await get_infra().limiter.hit(f"google:{ip}", 30, 300)
+    if not ok:
+        raise HTTPException(429, "Too many sign-in attempts", headers={"Retry-After": str(retry)})
+    claims = await asyncio.to_thread(verify_google_id_token, body.credential, client_id)
+    sub, email = str(claims["sub"]), str(claims["email"]).lower()
+
+    user = await session.scalar(select(User).where(User.google_sub == sub))  # by Google id: survives email changes
+    if user is None:
+        user = await session.scalar(select(User).where(User.email == email))
+        if user is None:
+            user = User(email=email, password_hash=NO_PASSWORD, google_sub=sub)
+            session.add(user)
+        elif user.google_sub is None:
+            # Google has just proved this person owns the address. Atlas never verified the email of the existing
+            # password account, so whoever chose that password may not own it: link the account to Google and
+            # retire the password. That locks out anyone who pre-registered someone else's address.
+            user.google_sub = sub
+            user.password_hash = NO_PASSWORD
+        else:
+            raise HTTPException(409, "This email is already linked to a different Google account")
+    await session.commit()
     return TokenOut(access_token=create_token(user.id), user_id=user.id, email=user.email)
 
 
