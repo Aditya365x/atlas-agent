@@ -9,7 +9,21 @@ Before any deploy:
 - Set at least one model key and `MODEL_MAIN`. Gemini's free tier is enough to demo.
 - Build the frontend with `NEXT_PUBLIC_API_URL` pointing at the public API URL.
 
-## Option 0: one command on Azure Container Apps (what the live demo uses)
+## Option F: free, on Oracle Cloud's Always Free tier (what the live demo uses)
+
+```bash
+pip install oci-cli && oci setup config      # once: API key for your Oracle account
+./deploy/oracle.sh                           # creates the network + VM, ships the code, starts the stack (~20 min first time)
+./deploy/oracle.sh                           # later: ship new code (keeps secrets, model and data)
+MODEL_MAIN=openrouter/openai/gpt-5-mini ./deploy/oracle.sh   # switch model (checked for tool support first)
+./deploy/oracle.sh --ssh                     # shell on the VM;  --destroy deletes the VM and network
+```
+
+One Ampere A1 VM (arm64, Ubuntu 24.04; 2 OCPU / 12 GB by default, set `OCPUS`/`MEMORY_GB` if your free allowance is larger) runs the full `docker compose` stack: Postgres + pgvector, Redis, the API, an arq worker, the network-isolated code sandbox and the Next.js app. [deploy/oracle/docker-compose.oracle.yml](../deploy/oracle/docker-compose.oracle.yml) puts Caddy in front, which gets a TLS certificate automatically and serves the UI and the API from one origin, `https://<public-ip>.sslip.io` (set `ATLAS_HOST` to use your own domain). The script creates its own VCN with ports 22/80/443 open, opens the same ports in the VM's firewall, reads the OpenRouter key from `OPENROUTER_API_KEY` or the local `.env`, and sends it over SSH stdin. Generated secrets stay in `/opt/atlas/.env` on the VM. Free A1 capacity is often exhausted; the script retries the launch every minute (`CAPACITY_RETRIES`).
+
+Compared with the Azure setup, the code sandbox here is the hardened container (no network, read-only, no capabilities) rather than a subprocess inside the worker, and Redis persists to disk. It is one VM, so there is no redundancy.
+
+## Option 0: one command on Azure Container Apps
 
 ```bash
 az login

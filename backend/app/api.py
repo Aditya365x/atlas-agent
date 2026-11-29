@@ -57,6 +57,7 @@ async def info():
         "mcp_clients": [m.get("name") for m in s.mcp_servers],
         "sandbox": s.sandbox_backend,
         "efforts": ["fast", "balanced", "deep"],
+        "guests": s.allow_guests,
     }
 
 
@@ -80,7 +81,10 @@ async def register(body: Credentials, request: Request, session: AsyncSession = 
 
 @router.post("/auth/guest", response_model=TokenOut, status_code=201, tags=["auth"])
 async def guest(request: Request, session: AsyncSession = Depends(get_session)):
-    """One-click demo account with a smaller daily budget, so visitors can try Atlas without signing up."""
+    """One-click demo account with a smaller daily budget. Disabled unless ALLOW_GUESTS=true: by default only
+    registered users can use Atlas."""
+    if not get_settings().allow_guests:
+        raise HTTPException(403, "Guest access is disabled. Create an account to use Atlas.")
     ip = request.client.host if request.client else "unknown"
     ok, retry = await get_infra().limiter.hit(f"guest:{ip}", 5, 3600)
     if not ok:
@@ -259,7 +263,7 @@ SAMPLES_DIR = Path(__file__).parent / "samples"
 
 
 @router.get("/samples", tags=["files"])
-async def list_samples():
+async def list_samples(user: User = Depends(current_user)):
     return [{"name": p.name, "size_bytes": p.stat().st_size} for p in sorted(SAMPLES_DIR.glob("*")) if p.suffix in rag.SUPPORTED]
 
 

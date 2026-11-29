@@ -114,13 +114,20 @@ async def test_python_exec_sees_the_users_uploaded_csv_only():
 # ---------------- guest mode, samples, budgets ----------------
 
 
-async def test_guest_login_samples_and_lower_budget(client):
+async def test_guest_login_is_off_by_default(client):
+    assert (await client.post("/v1/auth/guest")).status_code == 403
+    assert (await client.get("/v1/info")).json()["guests"] is False
+
+
+async def test_guest_login_when_enabled_samples_and_lower_budget(client, monkeypatch):
+    monkeypatch.setenv("ALLOW_GUESTS", "true")
+    get_settings.cache_clear()
     r = await client.post("/v1/auth/guest")
     assert r.status_code == 201
     h = {"Authorization": f"Bearer {r.json()['access_token']}"}
     me = (await client.get("/v1/me", headers=h)).json()
     assert me["email"].endswith("@guest.atlas") and me["daily_limit_usd"] == get_settings().guest_daily_cost_usd
-    names = [s["name"] for s in (await client.get("/v1/samples")).json()]
+    names = [s["name"] for s in (await client.get("/v1/samples", headers=h)).json()]
     assert "sales.csv" in names and "northwind-handbook.md" in names
     first = await client.post("/v1/samples/sales.csv", headers=h)
     again = await client.post("/v1/samples/sales.csv", headers=h)
