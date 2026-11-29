@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     allow_guests: bool = False  # one-click demo accounts (POST /v1/auth/guest); off = only registered users
     # "Sign in with Google": the OAuth 2.0 Web client ID from Google Cloud Console (public, also sent to the UI)
     google_client_id: str | None = None
+    password_login: bool = True  # False = Google is the only way in (email sign-up and login are switched off)
 
     # --- storage ---
     database_url: str = "sqlite+aiosqlite:///./atlas.db"

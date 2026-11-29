@@ -165,10 +165,12 @@ fi
 
 step "Install and start on the VM"
 GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-$( [ -f .env ] && sed -n 's/^ *GOOGLE_CLIENT_ID *= *//p' .env | tail -1 | tr -d '\r"'"'" )}
+PASSWORD_LOGIN=${PASSWORD_LOGIN:-$( [ -f .env ] && sed -n 's/^ *PASSWORD_LOGIN *= *//p' .env | tail -1 | tr -d '\r"'"'" )}
+case "$PASSWORD_LOGIN" in ""|true|false) ;; *) echo "ERROR: PASSWORD_LOGIN must be true or false"; exit 1 ;; esac
 case "$GOOGLE_CLIENT_ID" in *[!A-Za-z0-9.-]*) echo "ERROR: GOOGLE_CLIENT_ID looks malformed"; exit 1 ;; esac
 [ -n "$GOOGLE_CLIENT_ID" ] && echo "Google sign-in: add https://$ATLAS_HOST to the client's Authorized JavaScript origins"
 ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" \
-  "sudo ATLAS_HOST='$ATLAS_HOST' MODEL_MAIN='${MODEL_MAIN:-}' MODEL_PLANNER='${MODEL_PLANNER:-}' GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID' bash /opt/atlas/deploy/oracle/setup.sh"
+  "sudo ATLAS_HOST='$ATLAS_HOST' MODEL_MAIN='${MODEL_MAIN:-}' MODEL_PLANNER='${MODEL_PLANNER:-}' GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID' PASSWORD_LOGIN='$PASSWORD_LOGIN' bash /opt/atlas/deploy/oracle/setup.sh"
 
 printf '\nAtlas is live\n  App: https://%s\n  API: https://%s/docs\n  MCP: https://%s/mcp\n  SSH: ./deploy/oracle.sh --ssh\n' "$ATLAS_HOST" "$ATLAS_HOST" "$ATLAS_HOST"
 }

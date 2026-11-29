@@ -43,6 +43,7 @@ export type Info = {
   sandbox: string;
   guests?: boolean;
   google_client_id?: string | null;
+  password_login?: boolean;
 };
 export type Sample = { name: string; size_bytes: number };
 export type Me = { id: string; email: string; spend_24h_usd: number; daily_limit_usd: number };

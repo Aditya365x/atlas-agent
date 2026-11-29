@@ -105,4 +105,15 @@ async def test_google_login_is_off_without_a_client_id(client, monkeypatch):
 
 
 async def test_info_tells_the_ui_which_client_id_to_use(client):
-    assert (await client.get("/v1/info")).json()["google_client_id"] == CLIENT_ID
+    info = (await client.get("/v1/info")).json()
+    assert info["google_client_id"] == CLIENT_ID and info["password_login"] is True
+
+
+async def test_google_only_mode_switches_off_email_sign_in(client, monkeypatch):
+    monkeypatch.setenv("PASSWORD_LOGIN", "false")
+    get_settings.cache_clear()
+    creds = {"email": "asha@gmail.com", "password": "supersecret1"}
+    assert (await client.post("/v1/auth/register", json=creds)).status_code == 403
+    assert (await client.post("/v1/auth/login", json=creds)).status_code == 403
+    assert (await client.get("/v1/info")).json()["password_login"] is False
+    assert (await google_login(client, id_token())).status_code == 200  # Google still works

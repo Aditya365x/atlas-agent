@@ -60,15 +60,22 @@ async def info():
         "sandbox": s.sandbox_backend,
         "efforts": ["fast", "balanced", "deep"],
         "guests": s.allow_guests,
-        "google_client_id": s.google_client_id,  # public OAuth client id; the UI shows "Continue with Google" when set
+        "google_client_id": s.google_client_id or None,  # public OAuth client id; the UI shows "Continue with Google"
+        "password_login": s.password_login,  # False: the UI hides the email form
     }
 
 
 # ----------------------------------- auth --------------------------------------------
 
 
+def _require_password_login() -> None:
+    if not get_settings().password_login:
+        raise HTTPException(403, "Email sign-in is turned off on this server. Use Continue with Google.")
+
+
 @router.post("/auth/register", response_model=TokenOut, status_code=201, tags=["auth"])
 async def register(body: Credentials, request: Request, session: AsyncSession = Depends(get_session)):
+    _require_password_login()
     ip = request.client.host if request.client else "unknown"
     ok, retry = await get_infra().limiter.hit(f"register:{ip}", 10, 3600)
     if not ok:
@@ -100,6 +107,7 @@ async def guest(request: Request, session: AsyncSession = Depends(get_session)):
 
 @router.post("/auth/login", response_model=TokenOut, tags=["auth"])
 async def login(body: Credentials, request: Request, session: AsyncSession = Depends(get_session)):
+    _require_password_login()
     ok, retry = await get_infra().limiter.hit(f"login:{body.email.lower()}", 10, 300)  # brute-force protection
     if not ok:
         raise HTTPException(429, "Too many login attempts", headers={"Retry-After": str(retry)})

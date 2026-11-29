@@ -684,6 +684,7 @@ Every setting is an environment variable read by [backend/app/config.py](backend
 | `JWT_SECRET` | placeholder | **Must be changed in production** |
 | `JWT_TTL_MINUTES` | 10080 (7 days) | |
 | `GOOGLE_CLIENT_ID` | unset | OAuth 2.0 web client ID; shows "Continue with Google" and enables `POST /v1/auth/google` |
+| `PASSWORD_LOGIN` | true | `false` = Google is the only way in: the email form is hidden and `/v1/auth/register` and `/v1/auth/login` return `403` |
 | `ALLOW_GUESTS` | false | Enable one-click guest accounts (`POST /v1/auth/guest`). Off = only registered users. |
 
 **Storage and execution**

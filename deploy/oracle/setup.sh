@@ -40,6 +40,7 @@ rand() { head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
 put ATLAS_HOST "$ATLAS_HOST"
 put ENVIRONMENT prod
 [ -n "${GOOGLE_CLIENT_ID:-}" ] && put GOOGLE_CLIENT_ID "$GOOGLE_CLIENT_ID"  # public value, enables Sign in with Google
+[ -n "${PASSWORD_LOGIN:-}" ] && put PASSWORD_LOGIN "$PASSWORD_LOGIN"  # false = Google is the only sign-in
 
 SECRETS=deploy/oracle/.secrets  # uploaded by deploy/oracle.sh over stdin, removed right after use
 if [ -f "$SECRETS" ]; then

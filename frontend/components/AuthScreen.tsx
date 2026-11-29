@@ -42,7 +42,9 @@ export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  // Sign-in methods the server offers (null until /v1/info answers, so no form flashes up in Google-only mode)
+  const [methods, setMethods] = useState<{ google: string | null; password: boolean } | null>(null);
+  const googleClientId = methods?.google ?? null;
   const googleRef = useRef<HTMLDivElement>(null);
 
   const go = useCallback(
@@ -62,11 +64,11 @@ export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
     [onAuthed],
   );
 
-  // The server decides whether Google sign-in is available (GOOGLE_CLIENT_ID), so no frontend rebuild is needed.
+  // The server decides which sign-in methods exist (GOOGLE_CLIENT_ID, PASSWORD_LOGIN): no frontend rebuild needed.
   useEffect(() => {
     api<Info>("/v1/info")
-      .then((info) => setGoogleClientId(info.google_client_id ?? null))
-      .catch(() => {});
+      .then((info) => setMethods({ google: info.google_client_id || null, password: info.password_login ?? true }))
+      .catch(() => setMethods({ google: null, password: true }));
   }, []);
 
   useEffect(() => {
@@ -105,13 +107,13 @@ export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <ShinyText text="The agent that does the work, and shows its route." color="#8a8a8a" shineColor="#ffffff" speed={3} />
         </div>
 
-        {googleClientId && (
-          <>
-            <div ref={googleRef} className="google-btn" aria-label="Continue with Google" />
-            <div className="divider">or</div>
-          </>
+        {googleClientId && <div ref={googleRef} className="google-btn" aria-label="Continue with Google" />}
+        {googleClientId && methods?.password && <div className="divider">or</div>}
+        {methods && !methods.google && !methods.password && (
+          <div className="error-box" role="alert">Sign-in is not set up yet: the server needs a GOOGLE_CLIENT_ID.</div>
         )}
 
+        {methods?.password && (
         <form
           className="auth-form"
           onSubmit={(e) => {
@@ -143,6 +145,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
             </button>
           </div>
         </form>
+        )}
 
         {error && <div className="error-box" role="alert" style={{ marginTop: 14 }}>{error}</div>}
 
