@@ -80,7 +80,7 @@ It is live on Azure Container Apps (links in the [README](README.md)).
 
 The interface also offers:
 
-- email sign-up and log-in; every account sees only its own chats and files,
+- sign-up and log-in with email and password or **Continue with Google**; every account sees only its own chats and files,
 - four suggestion cards that run real tasks on sample data,
 - slash commands: `/research`, `/analyze`, `/chart`, `/docs` and `/compare`,
 - `@file` mentions,
@@ -547,7 +547,7 @@ Why both directions? The server makes Atlas composable: an IDE or another agent 
 | **Secrets leaking in answers** | Before an answer is stored or returned, it is scanned for OpenAI, Anthropic and Google keys, GitHub tokens, AWS keys, Slack tokens, private keys and JWTs. Matches are replaced with `[redacted ...]`. | `redact_secrets` in guard.py |
 | **SSRF** (tricking the server into calling internal addresses) | DNS resolution plus a public-IP check on every redirect hop, http(s) only | [tools/web.py](backend/app/tools/web.py) |
 | **Malicious or runaway code** | rlimits, timeouts, process-group kill, scrubbed environment; container or microVM isolation | Section 9 |
-| **Account takeover / brute force** | bcrypt (12 rounds); login limited to 10 tries per 5 minutes per email; sign-up limited to 10 per hour per IP; guest accounts (off by default) limited to 5 per hour per IP; passwords of 8 to 128 characters | [api.py](backend/app/api.py), [security.py](backend/app/security.py) |
+| **Account takeover / brute force** | Google sign-in tokens are verified against Google's published keys, our client ID (audience), Google's issuer, expiry and a verified email. Signing in with Google to an existing password account links it and retires the password, so someone who pre-registered another person's address is locked out. bcrypt (12 rounds); login limited to 10 tries per 5 minutes per email; sign-up limited to 10 per hour per IP; guest accounts (off by default) limited to 5 per hour per IP; passwords of 8 to 128 characters | [api.py](backend/app/api.py), [security.py](backend/app/security.py) |
 | **Seeing other users' data** | Every query, file, run, conversation and MCP call is scoped to the authenticated user. Another user's resource returns `404`, not `403`, so its existence isn't revealed. | api.py, rag.py, mcp_server.py |
 | **Abuse and floods** | Sliding-window rate limit per user on runs, uploads and sample loads (20 per minute by default), shared across replicas through Redis | [infra.py](backend/app/infra.py) |
 | **Weak production config** | The API refuses to start in `ENVIRONMENT=prod` with the default `JWT_SECRET` | [main.py](backend/app/main.py) |
@@ -600,7 +600,7 @@ erDiagram
 
 | Table | Key columns |
 |---|---|
-| `users` | `id` (UUID), `email` (unique), `password_hash`, `created_at`. Guest accounts use `guest-xxxx@guest.atlas` emails. |
+| `users` | `id` (UUID), `email` (unique), `password_hash` (`!` for Google-only accounts), `google_sub` (unique Google account id, nullable), `created_at`. Guest accounts use `guest-xxxx@guest.atlas` emails. |
 | `conversations` | `user_id`, `title` (the first 60 characters of the first message), `created_at`, `updated_at` |
 | `messages` | `conversation_id`, `role` (user or assistant), `content`, `run_id`, `meta` (JSON: trace, images, sources, usage, latency, stop reason) |
 | `runs` | `status` (queued, running, completed, failed or cancelled), `effort`, `input`, `output`, `error`, `steps`, `tool_calls`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `latency_ms`, `models_used`, `created_at`, `finished_at` |
@@ -623,6 +623,7 @@ The base path is `/v1`. Interactive docs are at `/docs`. Unless noted, endpoints
 | `POST /v1/auth/register` | Create an account → token | 10 per hour per IP; `409` if the email exists |
 | `POST /v1/auth/guest` | Guest account → token, only when `ALLOW_GUESTS=true` | `403` by default; 5 per hour per IP |
 | `POST /v1/auth/login` | Sign in → token | 10 per 5 minutes per email |
+| `POST /v1/auth/google` | Sign in with Google: `{credential}` (the ID token from Google Identity Services) → token | `404` unless `GOOGLE_CLIENT_ID` is set; 30 per 5 minutes per IP |
 | `GET /v1/me` | Your id, email, 24-hour spend and daily limit | |
 | `GET /v1/conversations?limit=` | List your conversations, newest first | `limit` at most 200 |
 | `GET /v1/conversations/{id}` | One conversation with all its messages | |
@@ -682,6 +683,8 @@ Every setting is an environment variable read by [backend/app/config.py](backend
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Allowed frontend origins |
 | `JWT_SECRET` | placeholder | **Must be changed in production** |
 | `JWT_TTL_MINUTES` | 10080 (7 days) | |
+| `GOOGLE_CLIENT_ID` | unset | OAuth 2.0 web client ID; shows "Continue with Google" and enables `POST /v1/auth/google` |
+| `PASSWORD_LOGIN` | true | `false` = Google is the only way in: the email form is hidden and `/v1/auth/register` and `/v1/auth/login` return `403` |
 | `ALLOW_GUESTS` | false | Enable one-click guest accounts (`POST /v1/auth/guest`). Off = only registered users. |
 
 **Storage and execution**
@@ -756,7 +759,7 @@ The frontend is a Next.js 16 / React 19 single-page app in [frontend/](frontend/
 
 | Component | Role |
 |---|---|
-| [AuthScreen.tsx](frontend/components/AuthScreen.tsx) | Log in or sign up with email and password. There is no guest access by default. |
+| [AuthScreen.tsx](frontend/components/AuthScreen.tsx) | Continue with Google (when `GOOGLE_CLIENT_ID` is set) or log in / sign up with email and password. There is no guest access by default. |
 | [ChatApp.tsx](frontend/components/ChatApp.tsx) | The whole app (see the list below) |
 | [Route.tsx](frontend/components/Route.tsx) | Turns events into readable steps such as "Planned: …", "Searched the web "query"", "Ran Python", "Self-review passed 9/10", "Ignored injected instructions in a source" and "Compacted older context". MCP tools show as "Called *tool* on *server* (MCP)". |
 | [Message.tsx](frontend/components/Message.tsx) | Renders an answer as GitHub-flavoured Markdown, with chart images, source links and usage |

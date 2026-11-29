@@ -9,6 +9,10 @@ class Credentials(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class GoogleCredential(BaseModel):
+    credential: str = Field(min_length=20, max_length=4096)  # the ID token from Google Identity Services
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"

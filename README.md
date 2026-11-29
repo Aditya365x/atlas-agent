@@ -119,7 +119,7 @@ What the live evals found and fixed (the reason to run them against real models)
 | Prompt injection  | External content (web, files, remote MCP tools) is wrapped as untrusted data, delimiter spoofing is neutralised, and override, role-hijack, exfiltration and tool-coercion patterns are flagged in the UI.                  |
 | Output guard      | Credentials (API keys, tokens, private keys, JWTs) are masked from final answers.                                                                                                                                           |
 | SSRF              | `fetch_url` resolves every redirect hop and refuses private, loopback, link-local and metadata addresses.                                                                                                                   |
-| Multi-tenancy     | JWT auth with bcrypt; every query and every MCP tool call is scoped to the caller; brute-force and sign-up limits; Redis sliding-window rate limit.                                                                         |
+| Multi-tenancy     | Email/password or Sign in with Google (ID token verified against Google's keys); JWT auth with bcrypt; every query and every MCP tool call is scoped to the caller; brute-force and sign-up limits; Redis sliding-window rate limit.                                                                         |
 | Operations        | `/healthz`, `/readyz`, Prometheus `/metrics` (run latency, TTFT, tokens, cost by model, tool outcomes, guard flags), JSON logs with request ids, optional Langfuse, stale-run recovery, cooperative cancellation.           |
 
 ## Quick start

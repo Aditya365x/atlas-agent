@@ -8,6 +8,7 @@ Before any deploy:
 - Set `CORS_ORIGINS` to your frontend URL, e.g. `["https://atlas.example.com"]`.
 - Set at least one model key and `MODEL_MAIN`. Gemini's free tier is enough to demo.
 - Build the frontend with `NEXT_PUBLIC_API_URL` pointing at the public API URL.
+- Optional, Sign in with Google: in Google Cloud Console create an OAuth client ID of type *Web application*, add the UI's URL under *Authorized JavaScript origins*, and set `GOOGLE_CLIENT_ID`. No frontend rebuild is needed; the UI reads it from `/v1/info`.
 
 ## Option F: free, on Oracle Cloud's Always Free tier (what the live demo uses)
 

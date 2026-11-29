@@ -283,6 +283,7 @@ dialog .muted { color: var(--ink-3); font-size: 13px; }
 .divider { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: var(--ink-4); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line-2); }
 .auth-form { display: grid; gap: 10px; text-align: left; }
+.google-btn { display: flex; justify-content: center; min-height: 44px; color-scheme: light; }
 .input {
   width: 100%; height: 46px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-2); background: rgba(10, 10, 10, 0.85);
   outline: none; color: var(--ink); font-size: 15px; transition: border-color 160ms var(--ease);
