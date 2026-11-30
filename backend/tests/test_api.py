@@ -184,6 +184,26 @@ async def test_cancel_run(client):
     assert events[-1]["type"] in ("run.cancelled", "run.completed")  # completed only if it finished first
 
 
+async def test_stop_interrupts_a_run_mid_answer(client):
+    """Stop must not wait for the next agent step: it interrupts the model while it is still writing."""
+    import time
+
+    from app.llm import FakeLLM, set_llm
+
+    set_llm(FakeLLM(token_delay=0.5))  # every streamed word takes 0.5 s, so this answer would take ~30 s
+    h = await signup(client)
+    words = " ".join(f"word{i}" for i in range(60))
+    run = (await client.post("/v1/runs", json={"message": f"hello {words}"}, headers=h)).json()
+    await asyncio.sleep(1.0)
+    t0 = time.perf_counter()
+    stop = await client.post(f"/v1/runs/{run['run_id']}/cancel", headers=h)
+    assert stop.json()["status"] == "cancelling"
+    events = await stream_events(client, h, run["run_id"])
+    assert events[-1]["type"] == "run.cancelled"
+    assert time.perf_counter() - t0 < 5, "the run kept going after Stop"
+    assert (await client.get(f"/v1/runs/{run['run_id']}", headers=h)).json()["status"] == "cancelled"
+
+
 async def test_file_upload_and_rag_run(client):
     h = await signup(client)
     doc = "Atlas internal handbook.\n\nThe on-call rotation changes every Tuesday at 10:00 IST.\n\nRefund requests above 5000 INR need manager approval."

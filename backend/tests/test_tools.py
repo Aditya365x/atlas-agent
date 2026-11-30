@@ -1,3 +1,6 @@
+import asyncio
+import time
+
 import pytest
 
 from app.agent.guard import scan, wrap_untrusted
@@ -48,6 +51,17 @@ async def test_sandbox_returns_charts():
     res = await run_python(code, timeout_s=30)
     assert res["exit_code"] == 0, res["stderr"]
     assert res["images"] and res["images"][0]["mime"] == "image/png"
+
+
+async def test_stopping_a_run_kills_the_running_code():
+    code = "import time; time.sleep(30); print('finished')"
+    job = asyncio.create_task(run_python(code, timeout_s=40))
+    await asyncio.sleep(1.0)
+    t0 = time.perf_counter()
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert time.perf_counter() - t0 < 3  # killed, not left sleeping for 30 s
 
 
 async def test_python_tool_reports_errors():

@@ -331,7 +331,23 @@ export default function ChatApp({ onLogout }: { onLogout: () => void }) {
   }
 
   async function stop() {
-    if (live) await api(`/v1/runs/${live.runId}/cancel`, { method: "POST" }).catch(() => {});
+    const current = live;
+    if (!current?.view.live) return;
+    // React at once: show "Stopped" and stop listening. The server interrupts the run within about a second.
+    abortRef.current?.abort();
+    setLive((l) => (l && l.runId === current.runId ? { ...l, view: { ...l.view, live: false, cancelled: true } } : l));
+    try {
+      const res = await api<{ status: string }>(`/v1/runs/${current.runId}/cancel`, { method: "POST" });
+      if (res.status === "completed" && activeId) {
+        // It finished just before the click: show the real answer rather than "Stopped".
+        const conv = await api<{ messages: Message[] }>(`/v1/conversations/${activeId}`);
+        setMessages(conv.messages);
+        setLive((l) => (l && l.runId === current.runId ? null : l));
+      }
+    } catch {
+      flash("Couldn't reach the server to stop the run.");
+    }
+    refreshSide().catch(() => {});
   }
 
   async function removeConversation(id: string) {
