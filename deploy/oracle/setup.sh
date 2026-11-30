@@ -69,10 +69,10 @@ if [ -n "$(get OPENROUTER_API_KEY)" ]; then
   put LLM_MODE live
   [ -n "${MODEL_MAIN:-}" ] && put MODEL_MAIN "$MODEL_MAIN"
   [ -n "${MODEL_PLANNER:-}" ] && put MODEL_PLANNER "$MODEL_PLANNER"
-  [ -n "$(get MODEL_MAIN)" ] || put MODEL_MAIN openrouter/google/gemini-2.5-flash
-  [ -n "$(get MODEL_PLANNER)" ] || put MODEL_PLANNER openrouter/google/gemini-2.5-flash-lite
+  [ -n "$(get MODEL_MAIN)" ] || put MODEL_MAIN openrouter/deepseek/deepseek-v4.1-flash
+  [ -n "$(get MODEL_PLANNER)" ] || put MODEL_PLANNER openrouter/deepseek/deepseek-v4.1-flash
   if [ -n "${MODEL_MAIN:-}" ] || [ -z "$(get MODEL_FALLBACKS)" ]; then
-    fb=$(get MODEL_PLANNER); [ "$fb" = "$(get MODEL_MAIN)" ] && fb=openrouter/deepseek/deepseek-v4.1-flash
+    fb=$(get MODEL_PLANNER); [ "$fb" = "$(get MODEL_MAIN)" ] && fb=openrouter/deepseek/deepseek-v4-flash
     put MODEL_FALLBACKS "[\"$fb\"]"
   fi
   echo "Live model: $(get MODEL_MAIN) (planner $(get MODEL_PLANNER), fallbacks $(get MODEL_FALLBACKS))"

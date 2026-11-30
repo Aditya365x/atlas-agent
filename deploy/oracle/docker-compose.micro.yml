@@ -35,7 +35,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       CORS_ORIGINS: ${CORS_ORIGINS:-[]}
       LLM_MODE: ${LLM_MODE:-live}
-      MODEL_MAIN: ${MODEL_MAIN:-openrouter/google/gemini-2.5-flash}
+      MODEL_MAIN: ${MODEL_MAIN:-openrouter/deepseek/deepseek-v4.1-flash}
       MODEL_PLANNER: ${MODEL_PLANNER:-}
       MODEL_FALLBACKS: ${MODEL_FALLBACKS:-[]}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}

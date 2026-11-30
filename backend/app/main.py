@@ -1,5 +1,6 @@
 """FastAPI application: lifespan wiring, middleware (request ids, metrics, security headers), health probes."""
 
+import asyncio
 import time
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -28,6 +29,12 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("JWT_SECRET must be set in production")
     await db.init_db()
     recovered = await recover_stale_runs()
+    if s.llm_mode == "live":
+        # Import LiteLLM and fetch model prices now, in a thread, instead of inside the first user's run
+        # (on a small VM that took ~20 s of the first answer).
+        from app.llm import get_llm
+
+        app.state.llm_warmup = asyncio.create_task(asyncio.to_thread(get_llm))
     stack = AsyncExitStack()
     if getattr(app.state, "mcp", None) is not None:
         await stack.enter_async_context(app.state.mcp.session_manager.run())
