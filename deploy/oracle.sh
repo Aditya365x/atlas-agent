@@ -101,6 +101,9 @@ case "$GOOGLE_CLIENT_ID" in *[!A-Za-z0-9.-]*) echo "ERROR: GOOGLE_CLIENT_ID look
 DB_URL="" WEB_ORIGIN=${WEB_ORIGIN:-$(dotenv WEB_ORIGIN)}
 if [ "$PROFILE" = micro ] && [ "$VM_ONLY" = false ]; then
   DB_URL=${NEON_DATABASE_URL:-$(dotenv NEON_DATABASE_URL)}
+  case "$DB_URL" in *-pooler.*)  # Neon's pooled host (PgBouncer); the API keeps its own pool, so use the direct host
+    DB_URL=${DB_URL/-pooler./.}; echo "Using Neon's direct endpoint (removed -pooler from the host)." ;;
+  esac
   case "$DB_URL" in
     postgres://*|postgresql://*) echo "Database: ${DB_URL%%:*}://…@${DB_URL#*@}" | sed 's/?.*//' ;;
     *) echo "ERROR: set NEON_DATABASE_URL in .env (Neon > Connect > direct connection string, postgresql://...)"; exit 1 ;;
