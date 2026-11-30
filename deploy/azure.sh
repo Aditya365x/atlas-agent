@@ -140,9 +140,9 @@ if [ "$(deployed_env LLM_MODE)" = "live" ]; then
   MODEL_FALLBACKS=${MODEL_FALLBACKS:-$(deployed_env MODEL_FALLBACKS)}
 fi
 if [ -n "$OPENROUTER_API_KEY" ]; then
-  MODEL_MAIN=${MODEL_MAIN:-openrouter/google/gemini-2.5-flash}
-  MODEL_PLANNER=${MODEL_PLANNER:-openrouter/google/gemini-2.5-flash-lite}
-  MODEL_FALLBACKS=${MODEL_FALLBACKS:-'["openrouter/deepseek/deepseek-v4.1-flash"]'}
+  MODEL_MAIN=${MODEL_MAIN:-openrouter/deepseek/deepseek-v4.1-flash}
+  MODEL_PLANNER=${MODEL_PLANNER:-openrouter/deepseek/deepseek-v4.1-flash}
+  MODEL_FALLBACKS=${MODEL_FALLBACKS:-'["openrouter/deepseek/deepseek-v4-flash"]'}
 fi
 MODEL_MAIN=${MODEL_MAIN:-gemini/gemini-2.5-flash}
 MODEL_PLANNER=${MODEL_PLANNER:-gemini/gemini-2.5-flash-lite}

@@ -171,13 +171,21 @@ async def execute_run(run_id: str) -> None:
         is_cancelled=lambda: infra.cancel.is_cancelled(run_id),
     )
     status, error, state = "completed", None, None
+    # The agent runs as its own task with a watcher beside it, so Stop interrupts it at once: mid model call,
+    # mid tool call or mid self-review, instead of only when the next step begins.
+    agent = asyncio.create_task(run_agent(history, query, deps, files=list(dict.fromkeys(filenames))))
+    watcher = asyncio.create_task(_cancel_when_requested(run_id, agent))
     try:
-        state = await run_agent(history, query, deps, files=list(dict.fromkeys(filenames)))
-    except RunCancelled:
+        state = await agent
+    except (RunCancelled, asyncio.CancelledError):
+        if not await infra.cancel.is_cancelled(run_id):
+            raise  # the worker itself is shutting down, not a user's Stop
         status = "cancelled"
     except Exception as e:  # noqa: BLE001
         status, error = "failed", f"{type(e).__name__}: {str(e)[:500]}"
         log.exception("run.failed", run_id=run_id)
+    finally:
+        watcher.cancel()
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     usage = (state or {}).get("usage", {})
@@ -242,6 +250,18 @@ async def execute_run(run_id: str) -> None:
         await emit({"type": "run.cancelled"})
     else:
         await emit({"type": "run.failed", "error": "The agent hit an error. Please retry." if settings.environment == "prod" else error})
+
+
+CANCEL_POLL_S = 0.5
+
+
+async def _cancel_when_requested(run_id: str, agent: asyncio.Task) -> None:
+    """Cancel the agent task as soon as the run's cancel flag is set (by any API replica)."""
+    while not agent.done():
+        if await get_infra().cancel.is_cancelled(run_id):
+            agent.cancel()  # CancelledError reaches the in-flight model stream or tool, which stops it
+            return
+        await asyncio.sleep(CANCEL_POLL_S)
 
 
 async def recover_stale_runs(max_age_minutes: int = 15) -> int:

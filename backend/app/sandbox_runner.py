@@ -42,6 +42,13 @@ def _collect_images(tmp: str, skip: set[str]) -> list[dict]:
     return images
 
 
+def _kill_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)  # the whole process group, so children the code spawned die too
+    except ProcessLookupError:
+        pass
+
+
 def _clip(s: bytes) -> str:
     text = s.decode("utf-8", errors="replace")
     return text if len(text) <= MAX_OUTPUT else text[:MAX_OUTPUT] + f"\n...[truncated {len(text) - MAX_OUTPUT} chars]"
@@ -88,11 +95,11 @@ async def run_python(code: str, timeout_s: int = 20, files: dict[str, bytes] | N
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 2)
         except TimeoutError:
             timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_group(proc.pid)
             out, err = await proc.communicate()
+        except asyncio.CancelledError:  # the run was stopped: do not leave the user's code running
+            _kill_group(proc.pid)
+            raise
         images = await asyncio.to_thread(_collect_images, tmp, inputs)
         return {
             "stdout": _clip(out),

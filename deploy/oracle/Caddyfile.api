@@ -1,0 +1,12 @@
+# API-only origin (the UI is hosted elsewhere, e.g. Vercel). Caddy gets the TLS certificate automatically.
+{$ATLAS_HOST} {
+	handle /metrics {
+		respond 404 # Prometheus metrics stay private
+	}
+	handle {
+		reverse_proxy api:8000 {
+			flush_interval -1 # stream SSE tokens immediately
+		}
+	}
+	header -Server
+}

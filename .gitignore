@@ -13,6 +13,7 @@ frontend/next-env.d.ts
 deploy/.azure-state
 deploy/.atlas-api.yaml
 deploy/.oracle-state
+deploy/.oracle-micro-state
 deploy/oracle/.secrets
 .t.sh
 .venv/

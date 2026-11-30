@@ -1,0 +1,70 @@
+# Atlas API on Oracle's Always Free AMD micro VM (VM.Standard.E2.1.Micro: 1/8 OCPU burstable, 1 GB RAM).
+# The database is Neon (DATABASE_URL) and the UI is on Vercel, so this VM only runs:
+#   caddy (HTTPS) -> api (FastAPI + agent, runs executed in-process) -> sandbox (network-isolated code execution)
+# Images are built on a bigger machine and loaded onto the VM by deploy/oracle.sh (PROFILE=micro); the VM never builds.
+name: atlas
+
+services:
+  sandbox:
+    image: atlas-micro-sandbox:latest
+    build: { context: ../.., dockerfile: sandbox/Dockerfile }
+    command: ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]
+    environment: { SANDBOX_TOKEN: "${SANDBOX_TOKEN}" }
+    read_only: true
+    tmpfs: ["/tmp:size=128m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 512m
+    networks: [sandbox_net]   # internal only: no internet, no route to anything else
+    restart: unless-stopped
+
+  api:
+    image: atlas-micro-api:latest
+    build: { context: ../../backend }
+    environment:
+      ENVIRONMENT: prod
+      WEB_CONCURRENCY: "1"        # one process: runs, events and rate limits live in this process (no Redis)
+      QUEUE_BACKEND: inline
+      DATABASE_URL: ${DATABASE_URL}
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "2"
+      SANDBOX_BACKEND: http
+      SANDBOX_URL: http://sandbox:8080
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN}
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+      LLM_MODE: ${LLM_MODE:-live}
+      MODEL_MAIN: ${MODEL_MAIN:-openrouter/deepseek/deepseek-v4.1-flash}
+      MODEL_PLANNER: ${MODEL_PLANNER:-}
+      MODEL_FALLBACKS: ${MODEL_FALLBACKS:-[]}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      PASSWORD_LOGIN: ${PASSWORD_LOGIN:-true}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      DAILY_USER_COST_USD: ${DAILY_USER_COST_USD:-1.0}
+      GLOBAL_DAILY_COST_USD: ${GLOBAL_DAILY_COST_USD:-5}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-12}
+    depends_on: [sandbox]
+    networks: [sandbox_net, egress]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8-alpine
+    environment: { ATLAS_HOST: "${ATLAS_HOST}" }
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile.api:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+    networks: [egress]
+    restart: unless-stopped
+
+networks:
+  sandbox_net: { internal: true }
+  egress: {}
+
+volumes:
+  caddy_data:
+  caddy_config:

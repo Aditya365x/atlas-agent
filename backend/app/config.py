@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     # --- LLM routing (any LiteLLM model string works: openai/..., anthropic/..., gemini/..., deepseek/...) ---
     llm_mode: Literal["live", "fake"] = "live"  # fake = deterministic offline model for tests / CI / demos
-    model_main: str = "gemini/gemini-2.5-flash"
+    model_main: str = "openrouter/deepseek/deepseek-v4.1-flash"
     model_planner: str | None = None  # defaults to model_main
     model_fallbacks: list[str] = Field(default_factory=list)  # tried in order if the primary fails
     embedding_model: str | None = None  # None -> local hashing embeddings (no API needed)
@@ -84,11 +84,16 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _async_driver(cls, v: str) -> str:
-        """Accept the plain URLs PaaS providers hand out (postgres://..., ?sslmode=require)."""
+        """Accept the plain URLs PaaS providers hand out (postgres://..., ?sslmode=require&channel_binding=require)."""
         for prefix in ("postgres://", "postgresql://"):
             if v.startswith(prefix):
                 v = "postgresql+asyncpg://" + v[len(prefix) :]
-        return v.replace("sslmode=", "ssl=")
+        v = v.replace("sslmode=", "ssl=")
+        if "?" in v:  # asyncpg rejects libpq-only options such as Neon's channel_binding
+            base, query = v.split("?", 1)
+            kept = [p for p in query.split("&") if p and not p.startswith("channel_binding=")]
+            v = base + ("?" + "&".join(kept) if kept else "")
+        return v
 
     @property
     def planner_model(self) -> str:

@@ -59,11 +59,33 @@ Atlas is built like a production service rather than a notebook demo. It has:
 - metrics, automated tests and evaluation suites,
 - a one-command cloud deployment.
 
-It is live on Azure Container Apps (links in the [README](README.md)).
+**Live today, entirely on free tiers:**
+
+| Part | Where | Address |
+|---|---|---|
+| Web app (Next.js) | Vercel | https://atlas-agent-murex.vercel.app |
+| API, agent and code sandbox | Oracle Cloud Always Free AMD micro VM, behind Caddy (automatic HTTPS) | https://129-225-66-8.sslip.io (API docs at `/docs`, MCP at `/mcp`) |
+| Database (users, chats, files, vectors) | Neon serverless Postgres with pgvector | private |
+| Sign-in | Google (Sign in with Google) | |
+| Model | DeepSeek V4.1 Flash via OpenRouter, with DeepSeek V4 Flash as fallback | |
+
+The earlier Azure Container Apps deployment has been shut down.
 
 **Version:** 1.1.0 (see [CHANGELOG.md](CHANGELOG.md)). **License:** MIT.
 
-**Size:** the backend is about 3,200 lines of Python and the frontend about 4,300 lines of TypeScript and CSS. Most of the frontend is the six visual components in `components/bits/`.
+**Size:** the backend is about 3,400 lines of Python and the frontend about 4,400 lines of TypeScript and CSS. Most of the frontend is the six visual components in `components/bits/`.
+
+### Changes since version 1.1
+
+| Change | Pull request |
+|---|---|
+| **Accounts only, with complete data isolation.** Guest login is off by default (`ALLOW_GUESTS`). Every private endpoint needs a login, and tests prove that one account can't read, change, stream, continue or search anything of another's. | [#1](https://github.com/Aditya365x/atlas-agent/pull/1) |
+| **Sign in with Google**, plus a Google-only mode (`PASSWORD_LOGIN=false`) that removes the email form. Google's ID token is verified against Google's keys, and a password account with the same address is linked with its password retired (takeover protection). | [#2](https://github.com/Aditya365x/atlas-agent/pull/2) |
+| **Free hosting:** `deploy/oracle.sh` deploys to Oracle Cloud Always Free (a "full" profile for the ARM VM and a "micro" profile for the 1 GB AMD VM), with Neon for the database and Vercel for the UI. | [#3](https://github.com/Aditya365x/atlas-agent/pull/3) |
+| **DeepSeek is the default model.** OpenRouter retired the Inception Mercury models the old deployment used, and Gemini was removed from the defaults. | #3 |
+| **Faster on small servers.** Uploads are parsed off the request loop, vectors are written in one batch, and the model library loads at startup instead of during the first answer. | #3 |
+| **Stop works immediately.** A run is interrupted mid-answer or mid-tool, and the user's running Python is killed. | #3 |
+| **Neon connection strings work as pasted.** Options the driver rejects, such as `channel_binding`, are removed automatically. | #3 |
 
 ---
 
@@ -109,19 +131,20 @@ The interface also offers:
 | Language | Python 3.12 (backend), TypeScript (frontend) | |
 | Web API | **FastAPI** + Uvicorn | Async, typed, automatic OpenAPI docs at `/docs` |
 | Agent orchestration | **LangGraph** | The agent is an explicit state machine, so every transition can be seen, tested and budgeted |
-| LLM access | **LiteLLM** | One interface over 100+ providers (OpenRouter, Gemini, OpenAI, Anthropic, DeepSeek, Groq...) |
+| LLM access | **LiteLLM** | One interface over 100+ providers (OpenRouter, DeepSeek, OpenAI, Anthropic, Groq...) |
+| Default model | **DeepSeek V4.1 Flash** via OpenRouter | Reliable tool calling at about $0.0002 per model call |
 | Database | **PostgreSQL 16 + pgvector** (production), SQLite (tests and local) | Relational data, vector search (HNSW index) and full-text search in one place |
 | ORM | SQLAlchemy 2 (async) with asyncpg / aiosqlite | Raw SQL is used where pgvector and full-text search need it |
 | Queue and streaming | **Redis**: Streams for events, **arq** for background jobs | Durable runs and replayable event logs |
 | Live updates | Server-Sent Events (sse-starlette) | One-way server-to-browser stream with built-in resume |
-| Auth | JWT (PyJWT, HS256) + bcrypt | Stateless tokens and slow password hashes |
+| Auth | **Sign in with Google** (Google Identity Services; ID tokens verified with RS256 against Google's keys), JWT (PyJWT, HS256), bcrypt | Google accounts or email and password; stateless Atlas tokens |
 | MCP | Official `mcp` Python SDK (Streamable HTTP) | Server and client |
 | Documents | pypdf, BeautifulSoup, pandas/openpyxl | PDF, HTML and spreadsheet text extraction |
 | Code sandbox | Python subprocess with POSIX rlimits; optional Docker container or E2B microVMs | Isolated code execution |
 | Observability | Prometheus client, structlog (JSON logs), optional Langfuse | Metrics, logs and LLM traces |
 | Frontend | **Next.js 16**, **React 19**, `motion`, react-markdown + remark-gfm, Hugeicons | ChatGPT-style dark, monochrome UI built with React Bits components |
 | Containers | Docker (multi-stage, non-root images), docker compose | |
-| Cloud | **Azure Container Apps**, Azure Container Registry, Azure Database for PostgreSQL | Render and Vercel are documented alternatives |
+| Hosting | **Oracle Cloud Always Free** (API VM), **Neon** (Postgres + pgvector), **Vercel** (UI), **Caddy** (automatic HTTPS) | All free tiers. Scripts for Azure Container Apps and Render remain as alternatives |
 | CI | GitHub Actions | Lint, tests on two databases, evals and Docker build |
 | Load testing | k6 | |
 
@@ -155,7 +178,7 @@ atlas-agent/
 │   │   ├── db.py             Async engine, sessions, table creation, pgvector + indexes
 │   │   ├── models.py         ORM tables: users, conversations, messages, runs, documents, chunks
 │   │   ├── schemas.py        Pydantic request/response models
-│   │   ├── security.py       bcrypt hashing, JWT create/verify, current_user dependency
+│   │   ├── security.py       bcrypt hashing, JWT create/verify, Google ID-token verification, current_user
 │   │   ├── infra.py          Event bus (Redis Streams / memory), rate limiter, cancel flags
 │   │   ├── llm.py            LiteLLM router (stream, retry, fallback, cost) + deterministic FakeLLM
 │   │   ├── rag.py            Extraction, chunking, embeddings, BM25 + vector + RRF, rerank, file_search tool
@@ -174,7 +197,7 @@ atlas-agent/
 │   │   │   ├── python_exec.py Code-interpreter tool with local / http / e2b backends
 │   │   │   └── mcp_client.py Loads tools from external MCP servers
 │   │   └── samples/          Northwind sample documents and datasets
-│   └── tests/                56 pytest tests (agent, API, features, LLM layer, tools)
+│   └── tests/                73 pytest tests (agent, API, Google sign-in, config, features, LLM layer, tools)
 │
 ├── frontend/
 │   ├── app/                  Next.js app router: layout.tsx, page.tsx, globals.css
@@ -203,12 +226,19 @@ atlas-agent/
 ├── loadtest/k6.js            Concurrent register → run → stream load test
 │
 ├── deploy/
-│   ├── azure.sh              One-command, repeatable Azure deployment
-│   └── set-model.sh          Switch the live model in about a minute
+│   ├── oracle.sh             One-command Oracle Cloud Always Free deploy (profiles: full, micro)
+│   ├── oracle/
+│   │   ├── setup.sh          Runs on the VM: Docker, swap, firewall, .env, start, smoke test
+│   │   ├── docker-compose.oracle.yml   "full": the whole stack behind Caddy on one ARM VM
+│   │   ├── docker-compose.micro.yml    "micro": API + sandbox + Caddy on the 1 GB AMD VM (live)
+│   │   ├── Caddyfile         HTTPS; UI and API on one origin (full)
+│   │   └── Caddyfile.api     HTTPS; API only, UI on Vercel (micro)
+│   ├── azure.sh              Azure Container Apps deploy (the earlier, now shut down, deployment)
+│   └── set-model.sh          Switch the model on the Azure deployment
 │
 └── docs/
     ├── ARCHITECTURE.md       Design decisions, rejected alternatives, trade-offs
-    ├── DEPLOY.md             Azure, Render and Vercel instructions
+    ├── DEPLOY.md             Oracle, Azure, Render and Vercel instructions
     └── screenshots/          Images used in the README
 ```
 
@@ -225,7 +255,7 @@ flowchart LR
   W -- publish events --> S[(Redis Streams)]
   S -- replay + follow --> API
   W --> G{{LangGraph agent}}
-  G --> R[LiteLLM router] --> P[OpenRouter / Gemini / OpenAI / Anthropic ...]
+  G --> R[LiteLLM router] --> P[OpenRouter: DeepSeek, Claude, GPT ...<br/>or provider APIs directly]
   G --> T1[web_search / fetch_url] --> NET((Internet))
   G --> T2[python_exec] --> SB[Sandbox<br/>no network, rlimits]
   G --> T3[file_search] --> PG[(Postgres<br/>pgvector + full-text)]
@@ -253,6 +283,23 @@ The pieces and their jobs:
 | Tavily | DuckDuckGo HTML search |
 | An embedding model | a local feature-hashing embedder |
 
+### How the live deployment is laid out
+
+```mermaid
+flowchart LR
+  B[Browser] -->|HTTPS| V[Vercel<br/>Next.js UI]
+  B -->|HTTPS: REST + SSE| C[Caddy<br/>auto TLS]
+  subgraph VM[Oracle Always Free micro VM: 1 GB RAM + 2 GB swap]
+    C --> A[Atlas API<br/>agent runs in-process]
+    A --> S[Sandbox container<br/>no network]
+  end
+  A -->|TLS| N[(Neon Postgres<br/>pgvector)]
+  A --> O[OpenRouter<br/>DeepSeek]
+  A --> G[Google<br/>sign-in keys]
+```
+
+The micro VM is too small for Redis and a separate worker, so this deployment uses the fallbacks above. The API runs as **one process** (`WEB_CONCURRENCY=1`), each run is an asyncio task inside it (`QUEUE_BACKEND=inline`), and events, rate limits and cancel flags live in memory. The trade-off: a restart in the middle of a run fails that run. The browser talks to the API directly (CORS allows only the Vercel address), so Vercel only serves the UI files. Server images are built on the deploying machine and uploaded, because the 1 GB VM can't build them.
+
 ---
 
 ## 6. The life of one request
@@ -279,7 +326,7 @@ Here is what happens when you type *"Using my uploaded sales.csv, which region h
 
 **If the connection drops** in the middle, the browser reconnects with `Last-Event-ID`. The stream resumes exactly after the last event received: no lost or duplicated tokens. Redis keeps streams for 24 hours, capped at about 20,000 entries. After that, the endpoint rebuilds the final event from Postgres.
 
-**If you press Stop**, `POST /v1/runs/{id}/cancel` sets a Redis flag. The agent checks the flag before every model call and ends with `run.cancelled`.
+**If you press Stop**, the UI shows "Stopped" at once and calls `POST /v1/runs/{id}/cancel`, which sets the run's cancel flag (in Redis, or in memory without Redis). The agent runs as its own task with a watcher beside it that checks the flag every half second, then cancels the task. That interrupts the model mid-answer, a tool mid-call or the self-review, not only between steps. Running Python is killed, process group and all, both in the local runner and in the sandbox service. The run ends as `cancelled`. If it had already finished, the UI shows the real answer instead.
 
 **If a worker crashes**, jobs are *not* retried automatically (`max_tries = 1`), because tool calls may have side effects. Each time the API or a worker starts, it marks runs stuck in `queued` or `running` for over 15 minutes as `failed`, so the UI never spins forever.
 
@@ -379,6 +426,8 @@ The per-run USD cap and the daily quotas apply on top of every preset.
 - **Cost tracking.** Prompt and completion tokens and USD cost are recorded for every call, as Prometheus counters per model.
 - **Prices for new models.** Brand-new OpenRouter models are often missing from LiteLLM's price table, which would make every call cost "$0" and quietly switch off the spend caps. At startup, Atlas fetches their prices from OpenRouter's public model list and registers them.
 - **Langfuse.** If Langfuse keys are set, every call is traced there.
+- **Default model.** `openrouter/deepseek/deepseek-v4.1-flash` for both the main and planner roles, with `openrouter/deepseek/deepseek-v4-flash` as fallback. Before the switch it was tested live: it called `python_exec` correctly and returned clean planner JSON. Any model must support tool calling, and `deploy/oracle.sh` refuses one that doesn't (a safety classifier such as Llama Guard can't run an agent).
+- **Warm-up.** With a live model, the API builds the router at startup in a background thread (importing LiteLLM and fetching OpenRouter prices), so the first user's answer doesn't pay for it. That used to add about 20 seconds on the micro VM.
 
 ### `FakeLLM` (deterministic offline model)
 
@@ -427,12 +476,13 @@ Every tool is a `Tool`: a name, a description, a JSON-schema for its parameters,
 
 | Backend | Isolation | Used for |
 |---|---|---|
-| `local` | Separate process with POSIX rlimits: CPU seconds, 1.5 GB of memory, 25 MB per written file, 256 open files, no core dumps. Wall-clock timeout, after which the whole process group is killed. Minimal environment with no secrets. Throwaway temp directory. Python's `-I` isolated mode. | Development, tests and the current Azure demo |
-| `http` | The same runner, inside the [sandbox container](sandbox/): non-root, read-only filesystem except `/tmp`, all Linux capabilities dropped, `no-new-privileges`, limits on processes, memory and CPU, and an **internal-only network** with no route to the internet or to Postgres/Redis. Requests need a shared token. | docker compose / self-hosting |
+| `local` | Separate process with POSIX rlimits: CPU seconds, 1.5 GB of memory, 25 MB per written file, 256 open files, no core dumps. Wall-clock timeout, after which the whole process group is killed. Minimal environment with no secrets. Throwaway temp directory. Python's `-I` isolated mode. | Development and tests |
+| `http` | The same runner, inside the [sandbox container](sandbox/): non-root, read-only filesystem except `/tmp`, all Linux capabilities dropped, `no-new-privileges`, limits on processes, memory and CPU, and an **internal-only network** with no route to the internet or to Postgres/Redis. Requests need a shared token. | docker compose and the **live Oracle deployment** |
 | `e2b` | A fresh Firecracker microVM for each execution (managed service) | Recommended for public production |
 
 - Output: stdout and stderr, each cut to 8,000 characters, plus the exit code and a timeout flag. Up to 4 images (PNG, JPG or SVG, at most 2 MB each) saved by the code are returned as base64 and shown in the chat. The mounted input files are never mistaken for output images.
 - Default sandbox time limit: 20 seconds. The tool itself times out after 60 seconds.
+- **Stop kills the code.** If the run is stopped, the process group is killed at once. The sandbox service also notices when the API hangs up, instead of letting the code run to its timeout.
 
 ### `file_search` ([rag.py](backend/app/rag.py))
 
@@ -449,6 +499,8 @@ Covered in section 11. They appear to the model as `server__tool`.
 RAG means *retrieval-augmented generation*: the agent looks up relevant passages and answers from them. The code is all in [backend/app/rag.py](backend/app/rag.py).
 
 ### Ingest (upload)
+
+The heavy steps (PDF and XLSX parsing, chunking, local embeddings) run in a worker thread, so a large upload never blocks other requests or other users' live answers. All of a document's pgvector embeddings are written in **one batched statement**, not one database round trip per chunk.
 
 1. **Accepted types:** `.pdf .txt .md .csv .json .py .html .log .xlsx`. Maximum size: 15 MB.
 2. **Extraction.**
@@ -563,12 +615,12 @@ Production errors shown to users are generic ("The agent hit an error. Please re
 
 A public demo with a paid model key needs layered spending limits:
 
-| Level | Setting | Default (local) | Live Azure value | What happens when hit |
+| Level | Setting | Default (local) | Live value (Oracle) | What happens when hit |
 |---|---|---|---|---|
 | Per run | `MAX_RUN_COST_USD` | $0.25 | $0.25 | The agent stops calling tools and answers from the evidence it has |
 | Per run | `MAX_AGENT_STEPS`, `MAX_TOOL_CALLS_PER_RUN` | 8 / 12 | 8 / 12 | Same: a forced final answer |
 | Per user per day | `DAILY_USER_COST_USD` | $2.00 | $1.00 | `429` "Daily spend limit reached" |
-| Per guest per day (only with `ALLOW_GUESTS=true`) | `GUEST_DAILY_COST_USD` | $0.25 | $0.15 | `429` |
+| Per guest per day (only with `ALLOW_GUESTS=true`) | `GUEST_DAILY_COST_USD` | $0.25 | n/a (guests off) | `429` |
 | Whole deployment per day | `GLOBAL_DAILY_COST_USD` | $25 | $5 | `503` for new runs, which protects the model key |
 | Requests | `RATE_LIMIT_PER_MINUTE` | 20 | 12 | `429` with `Retry-After` |
 
@@ -619,7 +671,7 @@ The base path is `/v1`. Interactive docs are at `/docs`. Unless noted, endpoints
 
 | Method and path | Purpose | Notes |
 |---|---|---|
-| `GET /v1/info` | Public capabilities: version, model, fallbacks, retrieval settings, MCP, sandbox, efforts | No auth |
+| `GET /v1/info` | Public capabilities: version, model, fallbacks, retrieval settings, MCP, sandbox, efforts, and the sign-in options the UI should show (`guests`, `google_client_id`, `password_login`) | No auth |
 | `POST /v1/auth/register` | Create an account → token | 10 per hour per IP; `409` if the email exists |
 | `POST /v1/auth/guest` | Guest account → token, only when `ALLOW_GUESTS=true` | `403` by default; 5 per hour per IP |
 | `POST /v1/auth/login` | Sign in → token | 10 per 5 minutes per email |
@@ -701,10 +753,10 @@ Every setting is an environment variable read by [backend/app/config.py](backend
 | Variable | Default | Purpose |
 |---|---|---|
 | `LLM_MODE` | `live` | `fake` = the deterministic offline model |
-| `MODEL_MAIN` | `gemini/gemini-2.5-flash` | Any LiteLLM model string. The Azure deploy uses `openrouter/inception/mercury-3`. |
+| `MODEL_MAIN` | `openrouter/deepseek/deepseek-v4.1-flash` | Any LiteLLM model string. The model must support tool calling. |
 | `MODEL_PLANNER` | = main | Model for the planner and critic roles |
-| `MODEL_FALLBACKS` | `[]` | Tried in order |
-| `EMBEDDING_MODEL` | unset (local hashing) | For example `gemini/gemini-embedding-001` |
+| `MODEL_FALLBACKS` | `[]` | Tried in order. The live deployment uses `["openrouter/deepseek/deepseek-v4-flash"]` |
+| `EMBEDDING_MODEL` | unset (local hashing) | Any LiteLLM embedding model, for example `openai/text-embedding-3-small` |
 | `LLM_TIMEOUT_S` / `LLM_MAX_RETRIES` | 60 / 2 | |
 | Provider keys | | `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY` (read by LiteLLM) |
 
@@ -743,7 +795,18 @@ Every setting is an environment variable read by [backend/app/config.py](backend
 | `MCP_SERVERS` | `[]` | External servers whose tools Atlas may use |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | unset | LLM call tracing |
 
-**Frontend:** `NEXT_PUBLIC_API_URL` is the API base URL, fixed when the frontend is built.
+**Frontend:** `NEXT_PUBLIC_API_URL` is the API base URL, fixed when the frontend is built. On Vercel it is set in the project's environment variables (`https://129-225-66-8.sslip.io`).
+
+**Deploy script settings** (read by `deploy/oracle.sh` from the environment or the local `.env`; these are not app settings):
+
+| Variable | Purpose |
+|---|---|
+| `PROFILE` | `full` (the ARM VM runs everything) or `micro` (the AMD micro VM runs the API; Neon + Vercel do the rest) |
+| `NEON_DATABASE_URL` | Neon connection string for `micro`. A pooled (`-pooler`) link is switched to the direct one automatically |
+| `WEB_ORIGIN` | The UI's address, for example `https://atlas-agent-murex.vercel.app`; it becomes the API's only allowed CORS origin |
+| `SKIP_IMAGES` | `1` = settings-only redeploy (about a minute), with no image rebuild or upload |
+| `CAPACITY_RETRIES`, `OCPUS`, `MEMORY_GB`, `BOOT_GB` | VM launch retries and size |
+| `ATLAS_HOST` | Public hostname; defaults to `<ip>.sslip.io` |
 
 ---
 
@@ -775,7 +838,7 @@ The frontend is a Next.js 16 / React 19 single-page app in [frontend/](frontend/
 - the empty-state suggestion cards,
 - the composer,
 - the live view of a running answer,
-- the stop button,
+- the stop button, which shows "Stopped" at once while the server interrupts the run,
 - file upload and the sample loader,
 - voice dictation through the browser's Web Speech API,
 - the usage/stats dialog,
@@ -812,15 +875,17 @@ The commands expand into fuller instructions:
 
 ## 19. Testing, evaluations, load testing and CI
 
-### Unit and API tests: [backend/tests/](backend/tests/), 56 tests
+### Unit and API tests: [backend/tests/](backend/tests/), 73 tests
 
 | File | Covers |
 |---|---|
 | `test_agent.py` | Full loop (plan → tool → reflect → revise), fast path, parallel tool calls, step and cost budgets forcing an answer, bad tool arguments, cancellation, JSON parsing, text tool-call recovery (known tools only) |
-| `test_api.py` | Auth flow, run streaming and persistence, follow-ups using history, blocking concurrent runs, complete cross-account isolation (B cannot read, change, cancel, stream, continue or search anything of A's), every private endpoint returning 401 without a token, rate limit, daily quota, cancel, upload + RAG run, health and metrics |
+| `test_api.py` | Auth flow, run streaming and persistence, follow-ups using history, blocking concurrent runs, complete cross-account isolation (B cannot read, change, cancel, stream, continue or search anything of A's), every private endpoint returning 401 without a token, rate limit, daily quota, cancel, **Stop ending a 30-second answer within 5 seconds**, upload + RAG run, health and metrics |
+| `test_google_auth.py` | Sign in with Google using real RS256 tokens from a throwaway key: new user, repeat login, Google-only accounts, linking a password account (history kept, password retired), an email tied to a different Google account (`409`), off without a client ID, Google-only mode, and rejection of a wrong audience, expiry, wrong issuer, unverified email and forged signature |
+| `test_config.py` | Database URLs exactly as providers hand them out (Neon's `channel_binding`, `postgres://`, `sslmode`) |
 | `test_features.py` | BM25 preferring rare exact terms, RRF rewarding agreement, hybrid search finding identifiers and staying user-scoped, LLM rerank surviving bad output, context compaction, output guard, sandbox file mounting, CSV isolation between users, guest login off by default (and its lower budget when enabled), global budget, answering from an uploaded CSV, MCP server auth and `run_task`, MCP client wrapping, effort presets |
 | `test_llm.py` | Retries on transient errors, fallback on non-retryable errors, all models down, OpenRouter price registration, provider refusals becoming answers |
-| `test_tools.py` | Injection guard and delimiter neutralising, sandbox basics, killing infinite loops, scrubbed environment, charts, error reporting, unknown tools, SSRF blocking (parametrised over private addresses), chunking bounds, hash-embedding ranking |
+| `test_tools.py` | Injection guard and delimiter neutralising, sandbox basics, killing infinite loops, scrubbed environment, charts, error reporting, unknown tools, **stopping a run kills running code**, SSRF blocking (parametrised over private addresses), chunking bounds, hash-embedding ranking |
 
 The tests run twice in CI: once on SQLite with in-memory infrastructure, and again on **real Postgres + pgvector + Redis** (`TEST_DATABASE_URL` and `TEST_REDIS_URL`).
 
@@ -869,7 +934,7 @@ Runs on every push to `main` and on every pull request:
 ### Option 1: the full stack in Docker (closest to production)
 
 ```bash
-cp .env.example .env        # add OPENROUTER_API_KEY or GEMINI_API_KEY, or set LLM_MODE=fake
+cp .env.example .env        # add OPENROUTER_API_KEY (default model: DeepSeek V4.1 Flash), or set LLM_MODE=fake
 docker compose up --build   # UI: http://localhost:3000   API docs: http://localhost:8000/docs
 ```
 
@@ -918,7 +983,27 @@ This uses SQLite, in-memory infrastructure, inline runs and the fake model: no k
 
 ## 21. Deployment
 
-### Azure Container Apps: what the live demo uses ([deploy/azure.sh](deploy/azure.sh))
+### Oracle Cloud Always Free + Neon + Vercel: the live deployment ([deploy/oracle.sh](deploy/oracle.sh))
+
+```bash
+pip install oci-cli && oci setup config               # once: an API key for your Oracle account
+PROFILE=micro ./deploy/oracle.sh --vm-only            # network + VM only
+PROFILE=micro ./deploy/oracle.sh                      # build images here, upload, start, smoke test (~10 min)
+SKIP_IMAGES=1 PROFILE=micro ./deploy/oracle.sh        # settings-only change, e.g. WEB_ORIGIN (~1 min)
+PROFILE=micro ./deploy/oracle.sh --ssh                # shell on the VM
+```
+
+How it was set up, and why:
+
+- **Why the micro profile.** The Always Free ARM VM (2 OCPU / 12 GB on this account) never launched: Hyderabad answered "Out of host capacity" on every attempt, and Free Tier-only accounts are served last. The free **AMD micro VM** (`VM.Standard.E2.1.Micro`) launched first time. It's too small for the whole stack, so the database moved to **Neon** and the UI to **Vercel**.
+- **What the script does.** It creates its own VCN (`atlas-vcn`: ports 22/80/443, nothing else in the tenancy touched) and the VM, with retries on capacity errors. It then ships the code, builds the API and sandbox images locally, uploads them, and runs [setup.sh](deploy/oracle/setup.sh) on the VM. That installs Docker, adds 2 GB of swap, opens the VM firewall, writes `/opt/atlas/.env` (generated secrets kept across redeploys) and starts API + sandbox + Caddy, then checks `/readyz` over HTTPS.
+- **Secrets.** The OpenRouter key and the Neon URL go over SSH stdin, never as command arguments, and are deleted from the VM after use. Models are validated against OpenRouter's catalogue (must exist and support tool calling) before anything changes.
+- **Vercel.** Import the repo, set Root Directory to `frontend`, set `NEXT_PUBLIC_API_URL` to the API address, deploy, then put the Vercel address in `WEB_ORIGIN` and run a settings-only redeploy.
+- **Google sign-in.** Create an OAuth client of type *Web application* with the Vercel address under *Authorized JavaScript origins*, set `GOOGLE_CLIENT_ID`, and run a settings-only redeploy. The client secret isn't used.
+- **The full profile** (`./deploy/oracle.sh` with no `PROFILE`) runs everything, Postgres and Redis included, on the ARM VM behind one Caddy origin, if A1 capacity becomes available (for example after upgrading to Pay As You Go).
+- **Limits on the live deployment:** $1 per user per day, $5 for the whole deployment per day, 12 requests per minute.
+
+### Azure Container Apps: the earlier deployment, now shut down ([deploy/azure.sh](deploy/azure.sh))
 
 ```bash
 az login
@@ -943,14 +1028,16 @@ How the script handles keys, models and secrets:
 
 - **The script can be re-run safely.** It reuses the stored names, generated secrets, provider key and **the currently chosen model**, so re-running it just ships new code.
 - **Key check.** It cleans pasted keys of escape codes and whitespace, and checks an OpenRouter key against `openrouter.ai/api/v1/key` before a 10-minute rollout.
-- **Model defaults.** With an OpenRouter key: `mercury-3` as main, with `mercury-2.5` as planner and fallback. With only a Gemini key: `gemini-2.5-flash`, with `flash-lite` as planner. With no key: the offline model.
+- **Model defaults.** With an OpenRouter key: DeepSeek V4.1 Flash as main and planner, with V4 Flash as fallback (Mercury was used until OpenRouter retired it). With only a Gemini key: `gemini-2.5-flash`, with `flash-lite` as planner. With no key: the offline model.
 - **Secrets** are stored as Container Apps secrets. The generated JWT secret and Postgres password live in the git-ignored `deploy/.azure-state` (`chmod 600`). The temporary YAML holding secrets is always deleted.
 - **Demo limits:** user $1 per day, guest $0.15 per day, global $5 per day, 12 requests per minute, a database pool of 3 + 3.
 
-### Switching the live model ([deploy/set-model.sh](deploy/set-model.sh))
+### Switching the model on Azure ([deploy/set-model.sh](deploy/set-model.sh))
+
+On Oracle, rerun the deploy with `MODEL_MAIN=... MODEL_PLANNER=...` instead; the script validates the model first.
 
 ```bash
-./deploy/set-model.sh --list mercury                         # OpenRouter models that support tool calling, with prices
+./deploy/set-model.sh --list deepseek                        # OpenRouter models that support tool calling, with prices
 ./deploy/set-model.sh openrouter/anthropic/claude-haiku-5.5  # switch the main model
 ./deploy/set-model.sh <main> <planner>                       # main + cheaper planner
 ./deploy/set-model.sh --show                                 # what is live now
@@ -964,7 +1051,7 @@ How the script handles keys, models and secrets:
 
 - **Render:** the [render.yaml](render.yaml) blueprint defines the API, worker, web app, Postgres and Redis. Fill in the secrets and set the cross-URLs after the first deploy.
 - **Manual Azure:** separate apps for the API, worker and an internal sandbox. Workers can be scaled on queue depth with KEDA.
-- **Vercel:** for the frontend only. Set the root directory to `frontend` and set `NEXT_PUBLIC_API_URL`.
+- **Vercel:** for the frontend only (what the live deployment uses). Set the root directory to `frontend` and set `NEXT_PUBLIC_API_URL`.
 
 ---
 
@@ -993,7 +1080,7 @@ How the script handles keys, models and secrets:
 
 All numbers come from scripts in this repository (details in the [README](README.md)).
 
-**Agent evals.** Measured on the live Azure deployment, with `openrouter/inception/mercury-3` as main model and `mercury-2.5` as planner:
+**Agent evals.** Measured on the earlier Azure deployment with `openrouter/inception/mercury-3` as main model and `mercury-2.5` as planner. OpenRouter has since retired Mercury, and these evals haven't been rerun on DeepSeek yet:
 
 - **96% pass rate (24/25)**. By category: analysis 6/6, computation 3/4, direct answers 3/3, RAG 5/5, research 4/4, security 3/3.
 - End-to-end latency: p50 9.9 s, p95 21.7 s.
@@ -1025,8 +1112,12 @@ Read this honestly. The hashing "embedder" is really a weak lexical signal, so f
 
 These are known gaps. Most are also noted in the docs.
 
-- **The live demo runs code with `SANDBOX_BACKEND=local`**: a subprocess with rlimits inside the worker container, not the network-isolated sandbox container. For a public deployment, [docs/DEPLOY.md](docs/DEPLOY.md) recommends `SANDBOX_BACKEND=e2b`, so user code never runs next to your secrets.
-- **Redis is a sidecar on Azure without persistence.** It is cheap, but a replica restart loses queued jobs and streams. Stale-run recovery marks the affected runs as failed. For real traffic, use Azure Cache for Redis and scale the API and workers separately.
+- **The live server is tiny.** The micro VM has 1/8 of a CPU core (burstable) and 1 GB of RAM. Chat feels normal because the model does the heavy work, but large PDFs (up to the 15 MB limit) and heavy pandas or chart jobs are slow.
+- **No Redis on the live server.** Runs execute inside the single API process, so a restart in the middle of a run fails that run (stale-run recovery marks it failed), and the deployment can't scale beyond one process.
+- **Database latency.** The Neon project is in AWS us-east-2 while the VM is in Hyderabad, so each API call spends roughly 1 to 2 seconds on database round trips. A Neon project in Singapore would cut that substantially. Neon's free compute also sleeps after 5 idle minutes, which costs about a second on the next request. Storage is 1 GB.
+- **Oracle may reclaim idle VMs.** On a Free Tier-only account, an Always Free VM with very low CPU and network use over 7 days can be stopped. Upgrading to Pay As You Go (Always Free resources stay $0) removes this. The VM can be restarted from the console or the CLI.
+- **No custom domain.** The API uses `<ip>.sslip.io` with a certificate from Caddy. A real domain would also make Google's origin setup tidier.
+- **Extra guardrails chosen but not built yet:** Llama Guard checks on every request and answer, URLs for `fetch_url` limited to those from the user or search results (against link-based data exfiltration), a system-prompt leak guard, and refusing injection attempts in user messages.
 - **DNS-rebinding window in `fetch_url`.** The hostname is checked, then resolved again when connecting. The fix is to pin the resolved IP in a custom transport.
 - **Injection detection is heuristic.** The regexes are a signal, not a guarantee. The structural wrapping and least-privilege tools do most of the work.
 - **No database migrations yet.** Tables are created at startup, plus a few `ADD COLUMN IF NOT EXISTS` statements.
@@ -1035,6 +1126,9 @@ These are known gaps. Most are also noted in the docs.
 
 **Roadmap** (from the README and ARCHITECTURE.md):
 
+- the four guardrails listed above,
+- background processing of large uploads, with a progress bar,
+- rerunning the agent evals on DeepSeek,
 - a human approval step for tools with side effects,
 - OpenTelemetry traces across the API, worker and tools,
 - Alembic migrations,

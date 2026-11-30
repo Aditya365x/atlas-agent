@@ -12,7 +12,7 @@ x-backend-env: &backend-env
   JWT_SECRET: ${JWT_SECRET:-change-me-in-production-please-32b+}
   CORS_ORIGINS: '["http://localhost:3000"]'
   LLM_MODE: ${LLM_MODE:-live}
-  MODEL_MAIN: ${MODEL_MAIN:-gemini/gemini-2.5-flash}
+  MODEL_MAIN: ${MODEL_MAIN:-openrouter/deepseek/deepseek-v4.1-flash}
   MODEL_PLANNER: ${MODEL_PLANNER:-}
   MODEL_FALLBACKS: ${MODEL_FALLBACKS:-[]}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}

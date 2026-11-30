@@ -11,6 +11,7 @@ such as Cohere/Jina via LiteLLM) can then reorder the fused shortlist.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import math
@@ -117,7 +118,9 @@ def _fit_dim(v: list[float], dim: int = db.EMBED_DIM) -> list[float]:
 async def embed(texts: list[str]) -> list[list[float]]:
     model = get_settings().embedding_model
     if not model:
-        return [hash_embed(t) for t in texts]
+        if len(texts) <= 4:  # a search query: cheaper inline than a thread hop
+            return [hash_embed(t) for t in texts]
+        return await asyncio.to_thread(lambda: [hash_embed(t) for t in texts])  # never block the event loop
     import litellm
 
     out: list[list[float]] = []
@@ -131,8 +134,9 @@ async def embed(texts: list[str]) -> list[list[float]]:
 
 
 async def ingest(session: AsyncSession, user_id: str, filename: str, content_type: str, data: bytes) -> Document:
-    text_ = extract_text(filename, data)
-    pieces = chunk_text(text_)
+    # PDF/XLSX parsing is CPU-bound. Run it in a thread: on a small VM a large PDF parsed on the event loop
+    # freezes every other request, including the live answer streams of other runs.
+    pieces = await asyncio.to_thread(lambda: chunk_text(extract_text(filename, data)))
     vectors = await embed(pieces) if pieces else []
     keep_raw = Path(filename).suffix.lower() in DATA_FILES and len(data) <= get_settings().max_data_file_mb * 1024 * 1024
     doc = Document(
@@ -150,9 +154,10 @@ async def ingest(session: AsyncSession, user_id: str, filename: str, content_typ
     ]
     session.add_all(rows)
     await session.flush()
-    if db.pgvector_enabled and rows:
-        for r in rows:
-            await session.execute(text("UPDATE chunks SET emb = CAST(:e AS vector) WHERE id = :id"), {"e": str(r.embedding), "id": r.id})
+    if db.pgvector_enabled and rows:  # one batched statement, not one database round trip per chunk
+        await session.execute(
+            text("UPDATE chunks SET emb = CAST(:e AS vector) WHERE id = :id"), [{"e": str(r.embedding), "id": r.id} for r in rows]
+        )
     await session.commit()
     return doc
 
