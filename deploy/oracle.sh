@@ -10,6 +10,7 @@
 #   ./deploy/oracle.sh                                    # full: create everything or ship new code
 #   PROFILE=micro ./deploy/oracle.sh --vm-only            # micro: create the network + VM only
 #   PROFILE=micro ./deploy/oracle.sh                      # micro: build, upload and start (needs NEON_DATABASE_URL)
+#   SKIP_IMAGES=1 PROFILE=micro ./deploy/oracle.sh        # micro: settings-only change (e.g. WEB_ORIGIN), ~1 min
 #   MODEL_MAIN=openrouter/openai/gpt-5-mini ./deploy/oracle.sh   # switch model (validated first)
 #   ./deploy/oracle.sh --ssh | --destroy                  # shell on the VM / delete this profile's VM
 #
@@ -202,7 +203,9 @@ ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'set -e
   true
 } | ssh "${SSH_OPTS[@]}" "ubuntu@$PUBLIC_IP" 'sudo install -m 600 /dev/stdin /opt/atlas/deploy/oracle/.secrets'
 
-if [ "$PROFILE" = micro ]; then
+if [ "$PROFILE" = micro ] && [ -n "${SKIP_IMAGES:-}" ]; then
+  echo "SKIP_IMAGES: keeping the images already on the VM (settings-only change)"
+elif [ "$PROFILE" = micro ]; then
   step "Build images here (x86_64) and upload them (the 1 GB VM never builds)"
   docker compose -f "$MICRO_COMPOSE" build 2>&1 | grep -vE "variable is not set|^#" | tail -5 || true
   docker save atlas-micro-api:latest atlas-micro-sandbox:latest | gzip -1 > "$TMP/images.tgz"
